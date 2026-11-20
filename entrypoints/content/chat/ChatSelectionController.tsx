@@ -15,6 +15,8 @@ import {
 } from './chatFormatter';
 import { isSupportedDomain } from '@/utils/mediaDetector';
 import { isAppExpired } from '@/utils/expiration';
+import { generateUserMediaFilename } from '@/utils/downloader';
+import { extractSnapchatChatId, extractTargetUserName } from './snapchatUserTracker';
 import chatCss from './chatStyles.css?inline';
 
 const INJECTED_STYLE_ID = 'vd-chat-selection-styles';
@@ -451,9 +453,9 @@ export class ChatSelectionManager {
       const participants = Array.from(
         new Set(this.selectedMessages.map((m) => m.sender).filter(Boolean))
       );
-      const title = participants.length > 0
-        ? `Chat: ${participants.join(' ↔ ')} (${count} msgs)`
-        : `Chat Text (${count} msgs)`;
+      const targetUserId = extractSnapchatChatId() || undefined;
+      const targetUserName = extractTargetUserName() || (participants.length > 0 ? participants[0] : undefined);
+      const title = generateUserMediaFilename(targetUserName, 'text', 'txt');
 
       try {
         chrome.runtime
@@ -473,6 +475,8 @@ export class ChatSelectionManager {
           format: 'TXT',
           textContent: transcript,
           sizeBytes: new Blob([transcript]).size,
+          targetUserId,
+          targetUserName,
           chatMeta: {
             participants,
             messageCount: count,
@@ -841,9 +845,9 @@ export class ChatSelectionManager {
               new Set(this.selectedMessages.map((m) => m.sender).filter(Boolean))
             );
             const transcript = formatMessagesAsText(this.selectedMessages);
-            const title = participants.length > 0
-              ? `Chat: ${participants.join(' ↔ ')} (${count} msgs)`
-              : `Chat Screenshot (${count} msgs)`;
+            const targetUserId = extractSnapchatChatId() || undefined;
+            const targetUserName = extractTargetUserName() || (participants.length > 0 ? participants[0] : undefined);
+            const title = generateUserMediaFilename(targetUserName, 'chat_screenshot', 'png');
 
             try {
               chrome.runtime
@@ -863,6 +867,8 @@ export class ChatSelectionManager {
                 format: 'PNG',
                 dataUrl,
                 sizeBytes: finalBlob.size,
+                targetUserId,
+                targetUserName,
                 chatMeta: {
                   participants,
                   messageCount: count,
@@ -997,9 +1003,9 @@ export class ChatSelectionManager {
         new Set(this.selectedMessages.map((m) => m.sender).filter(Boolean))
       );
 
-      const title = participants.length > 0
-        ? `Chat: ${participants.join(' ↔ ')} (${count} msgs)`
-        : `Chat Screenshot (${count} msgs)`;
+      const targetUserId = extractSnapchatChatId() || undefined;
+      const targetUserName = extractTargetUserName() || (participants.length > 0 ? participants[0] : undefined);
+      const title = generateUserMediaFilename(targetUserName, 'chat_screenshot', 'png');
 
       chrome.runtime.sendMessage(
         {
@@ -1011,6 +1017,8 @@ export class ChatSelectionManager {
             format: 'PNG',
             dataUrl,
             sizeBytes: blob.size,
+            targetUserId,
+            targetUserName,
             chatMeta: {
               participants,
               messageCount: count,

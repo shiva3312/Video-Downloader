@@ -7,12 +7,15 @@ import {
   generateFriendlyImageName,
   generateVideoFilename,
   generateImageFilename,
+  generateUserMediaFilename,
 } from '@/utils/downloader';
 import { sniffBlobMediaInfo, isSupportedDomain } from '@/utils/mediaDetector';
 import { DownloadTask } from '@/stores/downloadStore';
 import { authService } from '@/services/authService';
 import { vaultStorage } from '@/services/vaultStorage';
 import { licenseService } from '@/services/licenseService';
+import { snapchatUserService } from '@/services/snapchatUserService';
+import { extractSnapchatChatId } from '@/entrypoints/content/chat/snapchatUserTracker';
 import { ActiveSession } from '@/types/auth';
 import { VaultItem } from '@/types/vault';
 import { AuthView } from './components/AuthView';
@@ -283,14 +286,40 @@ export const App: React.FC = () => {
       return;
     }
 
-    const filename = isImage
+    // Resolve user ID & target friend name from current tab URL or item source
+    let targetUserId = extractSnapchatChatId(item.src);
+    if (!targetUserId && activeTabId) {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.url) {
+          targetUserId = extractSnapchatChatId(tab.url);
+        }
+      } catch {}
+    }
+
+    let targetUserName: string | undefined;
+    if (targetUserId) {
+      try {
+        const tracked = await snapchatUserService.getUser(targetUserId);
+        if (tracked?.name && tracked.name !== 'Unknown') {
+          targetUserName = tracked.name;
+        }
+      } catch {}
+    }
+
+    const ext = isImage ? 'jpg' : 'mp4';
+    const filename = targetUserName
+      ? generateUserMediaFilename(
+          targetUserName,
+          isImage ? 'image' : 'video',
+          ext,
+          item.index || item.id || 1
+        )
+      : isImage
       ? generateImageFilename(item.src, 'jpg', item.index || item.id || 1)
       : generateVideoFilename(item.src, 'mp4', item.index || item.id || 1);
-    const title =
-      item.title ||
-      (isImage
-        ? generateFriendlyImageName(item.src, item.index || item.id || 1)
-        : generateFriendlyVideoName(item.src, item.index || item.id || 1));
+
+    const title = filename;
 
     // Duplicate prevention: check if item is already saved in vault
     const existing = await vaultStorage.findItemByUrlOrDetails(session.userId, {
@@ -355,6 +384,8 @@ export const App: React.FC = () => {
           format: detectedFormat,
           sizeBytes: blob.size,
           blobData: blob,
+          targetUserId: targetUserId || undefined,
+          targetUserName: targetUserName || undefined,
           videoMeta: !isImage
             ? { resolution: item.videoHeight ? `${item.videoHeight}p` : undefined }
             : undefined,
@@ -390,12 +421,22 @@ export const App: React.FC = () => {
             filename,
             title,
             mediaType: isImage ? 'image' : 'video',
+            targetUserId: targetUserId || undefined,
+            targetUserName: targetUserName || undefined,
           },
         },
         (res) => {
-          if (chrome.runtime.lastError) {
-            console.warn('[Popup] Tab message failed, trying fallback:', chrome.runtime.lastError.message);
+          if (chrome.runtime.lastError || (res && !res.success)) {
+            console.warn(
+              '[Popup] Tab message failed, trying fallback:',
+              chrome.runtime.lastError?.message || res?.error
+            );
             fallbackDirectFetch();
+          } else {
+            setIsSaving(false);
+            setSavingItemId(null);
+            setRecentRefresh((prev) => prev + 1);
+            setActiveTab('recent');
           }
         }
       );

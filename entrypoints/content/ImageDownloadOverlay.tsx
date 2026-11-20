@@ -3,10 +3,13 @@ import {
   downloadImage,
   generateImageFilename,
   generateFriendlyImageName,
+  generateUserMediaFilename,
   getImageResolutionLabel,
   probeImageDetails,
 } from '@/utils/downloader';
 import { downloadStore, DownloadTask } from '@/stores/downloadStore';
+import { extractSnapchatChatId, extractTargetUserName } from './chat/snapchatUserTracker';
+import { snapchatUserService } from '@/services/snapchatUserService';
 
 interface ImageDownloadOverlayProps {
   image: HTMLImageElement;
@@ -202,9 +205,25 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
       }
     }
 
+    // Resolve user ID & target friend name from Snapchat tracker / URL
+    const targetUserId = extractSnapchatChatId();
+    let targetUserName = extractTargetUserName();
+    if (targetUserId && (!targetUserName || targetUserName === 'Unknown')) {
+      try {
+        const tracked = await snapchatUserService.getUser(targetUserId);
+        if (tracked?.name && tracked.name !== 'Unknown') {
+          targetUserName = tracked.name;
+        }
+      } catch {}
+    }
+
     const ext = format.toLowerCase() || 'jpg';
-    const filename = taskState?.filename || generateImageFilename(src, ext, 1);
-    const friendlyTitle = generateFriendlyImageName(src, 1);
+    const filename =
+      taskState?.filename ||
+      (targetUserName
+        ? generateUserMediaFilename(targetUserName, 'image', ext)
+        : generateImageFilename(src, ext, 1));
+    const friendlyTitle = filename;
     const thumb = captureThumbnail();
 
     // Register into persistent download queue
@@ -222,12 +241,18 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
     } catch {}
 
     try {
-      await downloadImage(src, filename, thumb);
+      await downloadImage(src, filename, thumb, {
+        targetUserId: targetUserId || undefined,
+        targetUserName: targetUserName || undefined,
+      });
       downloadStore.setCompleted(src);
     } catch (err: any) {
       if (err?.message !== 'Download cancelled') {
         console.error('[VideoDownloader] Image download error:', err);
-        downloadStore.setError(src, err?.message || 'Download failed');
+        const userMsg = err?.message?.includes('NOT_AUTHENTICATED')
+          ? 'Please unlock your profile in the Side Panel to save to Vault'
+          : err?.message || 'Download failed';
+        downloadStore.setError(src, userMsg);
       }
     }
   };

@@ -164,12 +164,28 @@ export default defineBackground(() => {
         try {
           const session = await authService.getActiveSession();
           if (!session?.userId || !session?.encryptionKeyHex) {
+            try {
+              chrome.runtime
+                .sendMessage({
+                  type: 'VAULT_SAVE_ERROR',
+                  payload: { error: 'Please unlock or create your profile in the Side Panel to save to Vault.' },
+                })
+                .catch(() => {});
+            } catch {}
             sendResponse({ success: false, error: 'NOT_AUTHENTICATED' });
             return;
           }
 
           const canSave = await licenseService.canSaveVaultItem(session.userId);
           if (!canSave.allowed) {
+            try {
+              chrome.runtime
+                .sendMessage({
+                  type: 'VAULT_SAVE_ERROR',
+                  payload: { error: canSave.reason || 'Pro license required to save to vault.' },
+                })
+                .catch(() => {});
+            } catch {}
             sendResponse({ success: false, error: canSave.reason });
             return;
           }
@@ -190,10 +206,10 @@ export default defineBackground(() => {
           } catch {}
 
           let blobData: Blob | undefined;
-          let finalFormat = payload.format || (payload.type === 'text' ? 'TXT' : 'PNG');
-          let finalMime = payload.mimeType;
+          let finalFormat = payload.type === 'text' ? 'TXT' : (payload.format || 'PNG');
+          let finalMime = payload.type === 'text' ? 'text/plain;charset=utf-8' : payload.mimeType;
 
-          if (payload.dataUrl) {
+          if (payload.dataUrl && payload.type !== 'text') {
             const res = await fetch(payload.dataUrl);
             const rawBlob = await res.blob();
             try {
@@ -222,12 +238,17 @@ export default defineBackground(() => {
             blobData = new Blob([payload.textContent], { type: 'text/plain;charset=utf-8' });
           }
 
+          let title = payload.title || (payload.type === 'text' ? 'Note.txt' : 'Saved Media');
+          if (payload.type === 'text' && title.toLowerCase().endsWith('.mp4')) {
+            title = title.replace(/\.mp4$/i, '.txt');
+          }
+
           const saved = await vaultStorage.saveItem({
             userId: session.userId,
             type: payload.type || 'video',
-            title: payload.title || 'Saved Media',
+            title,
             sourceUrl: payload.sourceUrl || '',
-            format: finalFormat,
+            format: payload.type === 'text' ? 'TXT' : finalFormat,
             sizeBytes: blobData?.size || payload.sizeBytes || 0,
             blobData,
             thumbnail: payload.thumbnail || (payload.type === 'image' ? payload.dataUrl : undefined),
@@ -235,6 +256,8 @@ export default defineBackground(() => {
             imageMeta: payload.imageMeta,
             chatMeta: payload.chatMeta,
             textMeta: payload.textMeta,
+            targetUserId: payload.targetUserId,
+            targetUserName: payload.targetUserName,
           });
 
           sendResponse({ success: true, item: { id: saved.id, title: saved.title } });
@@ -318,6 +341,8 @@ export default defineBackground(() => {
               thumbnail: meta.thumbnail,
               videoMeta: meta.videoMeta,
               imageMeta: meta.imageMeta,
+              targetUserId: meta.targetUserId,
+              targetUserName: meta.targetUserName,
             });
 
             sendResponse({ success: true, item: { id: saved.id, title: saved.title } });

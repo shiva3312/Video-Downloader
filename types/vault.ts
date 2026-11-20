@@ -12,6 +12,10 @@ export interface VaultItem {
   sizeBytes: number;                // Total file/blob size in bytes
   createdAt: number;                // Timestamp (epoch ms)
 
+  // Target Friend / Chat attribution (Snapchat friend ID / name, chat participant)
+  targetUserId?: string;            // Chat/Friend ID from URL (e.g. Snapchat chat UUID)
+  targetUserName?: string;          // Friend display name (e.g. "Sarah Miller")
+
   // Stored Data (Private In-App Sandbox IndexedDB)
   blobData?: Blob;                  // Binary payload stored in IndexedDB (decrypted in memory)
   thumbnail?: string;               // Base64 thumbnail for fast list previews (decrypted in memory)
@@ -49,4 +53,6 @@ export interface VaultFilterOptions {
   query?: string;
   sort?: VaultSortOption;
   type?: VaultMediaType;
+  userNames?: string[];             // Multi-selection filter by username
+  userIds?: string[];               // Multi-selection filter by user ID
 }

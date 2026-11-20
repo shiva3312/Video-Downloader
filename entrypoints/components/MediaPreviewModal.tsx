@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { VaultItem } from '@/types/vault';
 import { vaultStorage, getCorrectMimeType } from '@/services/vaultStorage';
+import { formatBytes } from '@/utils/downloader';
 import {
   X,
   Download,
@@ -103,10 +104,7 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
     timeStyle: 'short',
   });
 
-  const formattedSize =
-    item.sizeBytes < 1024 * 1024
-      ? `${(item.sizeBytes / 1024).toFixed(1)} KB`
-      : `${(item.sizeBytes / (1024 * 1024)).toFixed(2)} MB`;
+  const formattedSize = formatBytes(item.sizeBytes);
 
   return (
     <div className="v-modal-overlay" onClick={onClose}>
@@ -127,10 +125,12 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
             </span>
             <div className="v-modal-text">
               <h3 className="v-modal-title" title={item.title}>
-                {item.title}
+                {item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
+                  ? item.title.replace(/\.mp4$/i, '.txt')
+                  : item.title}
               </h3>
               <div className="v-modal-subtitle">
-                <span className="v-badge">{item.format}</span>
+                <span className="v-badge">{item.type === 'text' ? 'TXT' : item.format || 'MP4'}</span>
                 <span className="v-dot">•</span>
                 <span>{formattedSize}</span>
                 <span className="v-dot">•</span>

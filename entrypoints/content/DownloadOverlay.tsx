@@ -5,12 +5,15 @@ import {
   downloadVideoWithProgress,
   generateVideoFilename,
   generateFriendlyVideoName,
+  generateUserMediaFilename,
   cleanDisplayTitle,
   getVideoResolutionLabel,
   probeVideoDetails,
 } from '@/utils/downloader';
 import { detectMediaContainer } from '@/utils/mediaDetector';
 import { downloadStore, DownloadTask } from '@/stores/downloadStore';
+import { extractSnapchatChatId, extractTargetUserName } from './chat/snapchatUserTracker';
+import { snapchatUserService } from '@/services/snapchatUserService';
 
 interface DownloadOverlayProps {
   video: HTMLVideoElement;
@@ -229,10 +232,26 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
       }
     }
 
+    // Resolve user ID & target friend name from Snapchat tracker / URL
+    const targetUserId = extractSnapchatChatId();
+    let targetUserName = extractTargetUserName();
+    if (targetUserId && (!targetUserName || targetUserName === 'Unknown')) {
+      try {
+        const tracked = await snapchatUserService.getUser(targetUserId);
+        if (tracked?.name && tracked.name !== 'Unknown') {
+          targetUserName = tracked.name;
+        }
+      } catch {}
+    }
+
     // Use proper extension based on probed format (MKV for matroska to preserve Opus audio!)
     const ext = (taskState?.format || format).toLowerCase();
-    const filename = taskState?.filename || generateVideoFilename(src, ext, 1);
-    const friendlyTitle = generateFriendlyVideoName(src, 1);
+    const filename =
+      taskState?.filename ||
+      (targetUserName
+        ? generateUserMediaFilename(targetUserName, 'video', ext)
+        : generateVideoFilename(src, ext, 1));
+    const friendlyTitle = filename;
     const thumb = captureThumbnail();
 
     // Register into persistent download queue
@@ -250,11 +269,17 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
     } catch {}
 
     try {
-      await downloadVideoWithProgress(src, filename, undefined, thumb);
+      await downloadVideoWithProgress(src, filename, undefined, thumb, {
+        targetUserId: targetUserId || undefined,
+        targetUserName: targetUserName || undefined,
+      });
     } catch (err: any) {
       if (err?.message !== 'Download cancelled') {
         console.error('[VideoDownloader] Download trigger error:', err);
-        downloadStore.setError(src, err?.message || 'Download failed');
+        const userMsg = err?.message?.includes('NOT_AUTHENTICATED')
+          ? 'Please unlock your profile in the Side Panel to save to Vault'
+          : err?.message || 'Download failed';
+        downloadStore.setError(src, userMsg);
       }
     }
   };

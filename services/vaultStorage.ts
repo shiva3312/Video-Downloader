@@ -1,6 +1,8 @@
 import { VaultItem, VaultFilterOptions, VaultMediaType } from '@/types/vault';
 import { detectMediaContainer } from '@/utils/mediaDetector';
 import { isAppExpired, APP_EXPIRATION_DATE_STR } from '@/utils/expiration';
+import { snapchatUserService } from './snapchatUserService';
+import { generateUserMediaFilename } from '@/utils/downloader';
 import {
   generateUUID,
   encryptBytes,
@@ -200,10 +202,67 @@ class VaultStorage {
     const id = itemInput.id || generateUUID();
     const createdAt = itemInput.createdAt || Date.now();
 
+    // Auto-detect Snapchat user ID & target friend name from sourceUrl if missing
+    let targetUserId = itemInput.targetUserId;
+    let targetUserName = itemInput.targetUserName;
+
+    if (!targetUserId && itemInput.sourceUrl) {
+      const match = itemInput.sourceUrl.match(/snapchat\.com\/(?:web\/)?([a-zA-Z0-9_-]{8,})/i);
+      if (match && match[1]) {
+        targetUserId = match[1];
+      }
+    }
+
+    if (targetUserId && (!targetUserName || targetUserName === 'Unknown')) {
+      try {
+        const tracked = await snapchatUserService.getUser(targetUserId);
+        if (tracked?.name && tracked.name !== 'Unknown') {
+          targetUserName = tracked.name;
+        }
+      } catch {}
+    }
+
+    let finalFormat = itemInput.format;
+    if (itemInput.type === 'text') {
+      finalFormat = 'TXT';
+    } else if (!finalFormat) {
+      finalFormat = itemInput.type === 'image' || itemInput.type === 'chat_screenshot' ? 'JPG' : 'MP4';
+    }
+
+    let finalTitle = itemInput.title;
+    if (targetUserName && targetUserName !== 'Unknown') {
+      const isGenericTitle =
+        !finalTitle ||
+        finalTitle.startsWith('Video') ||
+        finalTitle.startsWith('Photo') ||
+        finalTitle.startsWith('Saved Media') ||
+        finalTitle.startsWith('Chat:') ||
+        finalTitle.startsWith('Chat ') ||
+        finalTitle.startsWith('blob:') ||
+        finalTitle.includes('://');
+
+      if (isGenericTitle) {
+        const ext = (finalFormat || (itemInput.type === 'text' ? 'txt' : 'mp4')).toLowerCase();
+        finalTitle = generateUserMediaFilename(targetUserName, itemInput.type, ext);
+      }
+    } else if (itemInput.type === 'text') {
+      if (!finalTitle || finalTitle.toLowerCase().endsWith('.mp4')) {
+        finalTitle = generateUserMediaFilename(undefined, 'text', 'txt');
+      }
+    }
+
+    if (itemInput.type === 'text' && finalTitle.toLowerCase().endsWith('.mp4')) {
+      finalTitle = finalTitle.replace(/\.mp4$/i, '.txt');
+    }
+
     const storedItem: any = {
       ...itemInput,
       id,
       createdAt,
+      title: finalTitle,
+      format: finalFormat,
+      targetUserId,
+      targetUserName,
     };
 
     // Encrypt with user's AES-256-GCM key derived from password
@@ -277,8 +336,8 @@ class VaultStorage {
     }
 
     // 4. Encrypt title at rest
-    if (itemInput.title) {
-      const { ciphertextBase64, ivHex: titleIv } = await encryptString(itemInput.title, encKey);
+    if (finalTitle) {
+      const { ciphertextBase64, ivHex: titleIv } = await encryptString(finalTitle, encKey);
       storedItem.encryptedTitle = `${titleIv}:${ciphertextBase64}`;
       storedItem.title = '🔒 Encrypted Media'; // Shielded placeholder at rest
     }
@@ -301,6 +360,9 @@ class VaultStorage {
           ...itemInput,
           id,
           createdAt,
+          title: finalTitle,
+          targetUserId,
+          targetUserName,
         };
 
         // Broadcast to notify sidepanel, popup, and any open views to update list and redirect to tab
@@ -312,8 +374,10 @@ class VaultStorage {
                 payload: {
                   id,
                   type: itemInput.type,
-                  title: itemInput.title,
+                  title: finalTitle,
                   userId: itemInput.userId,
+                  targetUserId,
+                  targetUserName,
                 },
               })
               .catch(() => {});
@@ -332,20 +396,28 @@ class VaultStorage {
    */
   private async decryptItem(rawItem: any, encKey: CryptoKey | null): Promise<VaultItem> {
     if (!rawItem.isEncrypted) {
-      if (rawItem.blobData) {
+      let item = rawItem;
+      if (rawItem.type === 'text') {
+        let title = rawItem.title;
+        if (title && title.toLowerCase().endsWith('.mp4')) {
+          title = title.replace(/\.mp4$/i, '.txt');
+        }
+        item = { ...rawItem, title, format: 'TXT' };
+      }
+      if (item.blobData) {
         const mimeType = getCorrectMimeType(
-          rawItem.type,
-          rawItem.format,
-          rawItem.originalMimeType || rawItem.blobData.type
+          item.type,
+          item.format,
+          item.originalMimeType || item.blobData.type
         );
-        if (rawItem.blobData.type !== mimeType) {
+        if (item.blobData.type !== mimeType) {
           return {
-            ...rawItem,
-            blobData: new Blob([rawItem.blobData], { type: mimeType }),
+            ...item,
+            blobData: new Blob([item.blobData], { type: mimeType }),
           };
         }
       }
-      return rawItem as VaultItem;
+      return item as VaultItem;
     }
 
     if (!encKey) {
@@ -396,6 +468,11 @@ class VaultStorage {
             }
           } catch {}
 
+          if (rawItem.type === 'text') {
+            finalFormat = 'TXT';
+            finalMime = 'text/plain;charset=utf-8';
+          }
+
           decrypted.format = finalFormat;
           decrypted.blobData = new Blob([plainBuffer], { type: finalMime });
         }
@@ -441,6 +518,13 @@ class VaultStorage {
           const ivHex = rawItem.encryptedSourceUrl.substring(0, colonIdx);
           const cipherBase64 = rawItem.encryptedSourceUrl.substring(colonIdx + 1);
           decrypted.sourceUrl = await decryptString(cipherBase64, ivHex, encKey);
+        }
+      }
+
+      if (decrypted.type === 'text') {
+        decrypted.format = 'TXT';
+        if (decrypted.title && decrypted.title.toLowerCase().endsWith('.mp4')) {
+          decrypted.title = decrypted.title.replace(/\.mp4$/i, '.txt');
         }
       }
 
@@ -494,24 +578,57 @@ class VaultStorage {
         if (filter?.query && filter.query.trim()) {
           const q = filter.query.trim().toLowerCase();
           items = items.filter((it) => {
-            const titleMatch = it.title.toLowerCase().includes(q);
-            const chatParticipantsMatch = it.chatMeta?.participants?.some((p) =>
-              p.toLowerCase().includes(q)
-            );
+            if (!it) return false;
+            const titleMatch = (it.title || '').toLowerCase().includes(q);
+            const userMatch =
+              (it.targetUserName && typeof it.targetUserName === 'string' && it.targetUserName.toLowerCase().includes(q)) ||
+              (it.targetUserId && typeof it.targetUserId === 'string' && it.targetUserId.toLowerCase().includes(q));
+            const chatParticipantsMatch =
+              it.chatMeta?.participants &&
+              Array.isArray(it.chatMeta.participants) &&
+              it.chatMeta.participants.some((p) => p && typeof p === 'string' && p.toLowerCase().includes(q));
             const transcriptMatch = it.chatMeta?.formattedTranscript?.toLowerCase().includes(q);
             const snippetMatch = it.textMeta?.previewSnippet?.toLowerCase().includes(q);
-            return titleMatch || !!chatParticipantsMatch || !!transcriptMatch || !!snippetMatch;
+            return titleMatch || !!userMatch || !!chatParticipantsMatch || !!transcriptMatch || !!snippetMatch;
+          });
+        }
+
+        // Multi-selection filter by username
+        if (filter?.userNames && filter.userNames.length > 0) {
+          const selectedSet = new Set(filter.userNames.map((u) => (typeof u === 'string' ? u.toLowerCase().trim() : '')));
+          items = items.filter((it) => {
+            if (!it) return false;
+            const userName = typeof it.targetUserName === 'string' ? it.targetUserName.toLowerCase().trim() : '';
+            if (userName && selectedSet.has(userName)) return true;
+            const userId = typeof it.targetUserId === 'string' ? it.targetUserId.toLowerCase().trim() : '';
+            if (userId && selectedSet.has(userId)) return true;
+            if (it.chatMeta?.participants && Array.isArray(it.chatMeta.participants)) {
+              const hasParticipant = it.chatMeta.participants.some(
+                (p) => p && typeof p === 'string' && selectedSet.has(p.toLowerCase().trim())
+              );
+              if (hasParticipant) return true;
+            }
+            const lowerTitle = (it.title || '').toLowerCase();
+            for (const sel of selectedSet) {
+              if (!sel) continue;
+              const cleanSel = sel.replace(/\s+/g, '_');
+              if ((cleanSel && lowerTitle.includes(cleanSel)) || (sel && lowerTitle.includes(sel))) return true;
+            }
+            return false;
           });
         }
 
         // Sorting
         const sort = filter?.sort || 'newest';
         items.sort((a, b) => {
-          if (sort === 'newest') return b.createdAt - a.createdAt;
-          if (sort === 'oldest') return a.createdAt - b.createdAt;
-          if (sort === 'size_desc') return b.sizeBytes - a.sizeBytes;
-          if (sort === 'name_asc') return a.title.localeCompare(b.title);
-          return b.createdAt - a.createdAt;
+          if (!a && !b) return 0;
+          if (!a) return 1;
+          if (!b) return -1;
+          if (sort === 'newest') return (b.createdAt || 0) - (a.createdAt || 0);
+          if (sort === 'oldest') return (a.createdAt || 0) - (b.createdAt || 0);
+          if (sort === 'size_desc') return (b.sizeBytes || 0) - (a.sizeBytes || 0);
+          if (sort === 'name_asc') return (a.title || '').localeCompare(b.title || '');
+          return (b.createdAt || 0) - (a.createdAt || 0);
         });
 
         resolve(items);
@@ -861,6 +978,9 @@ class VaultStorage {
     a.href = blobUrl;
 
     let filename = item.title;
+    if (item.type === 'text' && filename.toLowerCase().endsWith('.mp4')) {
+      filename = filename.replace(/\.mp4$/i, '.txt');
+    }
     const defaultExt =
       item.type === 'video'
         ? item.format === 'WEBM'
@@ -871,13 +991,15 @@ class VaultStorage {
         : item.type === 'text'
         ? 'txt'
         : 'jpg';
-    const ext = (item.format || defaultExt).toLowerCase();
+    const ext = (item.type === 'text' || item.format === 'TXT' ? 'txt' : (item.format || defaultExt)).toLowerCase();
 
     // Replace mismatched extension (e.g. if title was Video_1.mp4 but container is WEBM, fix to .webm)
     if (filename.toLowerCase().endsWith('.mp4') && (ext === 'webm' || ext === 'mkv')) {
       filename = filename.replace(/\.mp4$/i, `.${ext}`);
     } else if (filename.toLowerCase().endsWith('.webm') && ext === 'mp4') {
       filename = filename.replace(/\.webm$/i, `.${ext}`);
+    } else if (item.type === 'text' && filename.toLowerCase().endsWith('.mp4')) {
+      filename = filename.replace(/\.mp4$/i, '.txt');
     } else if (!filename.toLowerCase().endsWith(`.${ext}`)) {
       filename = filename.replace(/\.[a-zA-Z0-9]+$/, '') + `.${ext}`;
     }

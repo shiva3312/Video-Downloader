@@ -1,5 +1,6 @@
 import React from 'react';
 import { ActiveSession } from '@/types/auth';
+import { formatBytes } from '@/utils/downloader';
 import {
   ShieldCheck,
   Sparkles,
@@ -31,8 +32,7 @@ export const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
   totalStats,
 }) => {
   const formatTotalSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 MB';
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return formatBytes(bytes);
   };
 
   return (
@@ -50,7 +50,7 @@ export const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
               type="button"
               className="sp-pro-pill active"
               onClick={onOpenProModal}
-              title="Pro License Active"
+              title="Pro mode is activated (Click to view details)"
             >
               <Sparkles size={12} style={{ marginRight: 4 }} />
               PRO

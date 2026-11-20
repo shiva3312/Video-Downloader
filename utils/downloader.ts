@@ -22,15 +22,16 @@ export interface ImageMetadata {
 }
 
 /**
- * Formats byte counts into human-readable strings (e.g., 14.2 MB)
+ * Formats byte counts into human-readable strings supporting B, KB, MB, GB, and TB (e.g., 500 B, 14.2 MB, 1.4 GB)
  */
 export function formatBytes(bytes: number, decimals: number = 1): string {
-  if (bytes === 0) return '0 B';
+  if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 B';
   const k = 1024;
   const dm = decimals < 0 ? 0 : decimals;
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+  const safeI = Math.max(0, Math.min(i, sizes.length - 1));
+  return parseFloat((bytes / Math.pow(k, safeI)).toFixed(dm)) + ' ' + sizes[safeI];
 }
 
 /**
@@ -102,6 +103,67 @@ export function getFormattedDateTime(date: Date = new Date()): { fileTimestamp: 
 }
 
 /**
+ * Sanitizes a username for safe filesystem filenames and display usage
+ */
+export function sanitizeUsernameForFilename(name: string): string {
+  if (!name) return '';
+  return name
+    .trim()
+    .replace(/[\/\\:*?"<>|]/g, '')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Returns formatted date string YYYY-MM-DD
+ */
+export function getFormattedDateString(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const mm = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Generates user-attributed filename in format: <username>-<date>.<extension>
+ * e.g. "Sarah_Miller-2026-11-21.mp4"
+ * Fallback if no username: "Video_1-2026-11-21.mp4"
+ */
+export function generateUserMediaFilename(
+  username: string | undefined | null,
+  type: 'video' | 'image' | 'text' | 'chat_screenshot',
+  extension?: string,
+  index: number = 1,
+  date: Date = new Date()
+): string {
+  const defaultExt =
+    type === 'text'
+      ? 'txt'
+      : type === 'image' || type === 'chat_screenshot'
+      ? 'jpg'
+      : 'mp4';
+  const ext = (extension || defaultExt).replace(/^\./, '').toLowerCase() || defaultExt;
+  const dateStr = getFormattedDateString(date);
+  const cleanName = username ? sanitizeUsernameForFilename(username) : '';
+
+  if (cleanName && cleanName.toLowerCase() !== 'unknown') {
+    return `${cleanName}-${dateStr}.${ext}`;
+  }
+
+  const prefix =
+    type === 'video'
+      ? `Video_${index}`
+      : type === 'image'
+      ? `Photo_${index}`
+      : type === 'text'
+      ? `Note_${index}`
+      : `Chat_${index}`;
+  return `${prefix}-${dateStr}.${ext}`;
+}
+
+/**
  * Generates a clean, friendly name for a video (e.g. "Video 1 (Nov 8, 12:15 AM)" or "Telegram Video 5516")
  * Never returns raw "blob:..." or long URLs!
  */
@@ -138,7 +200,16 @@ export function generateFriendlyImageName(url: string, index: number = 1): strin
  * Extracts a sensible, clean filename for saving to disk.
  * Uses formatted dates and indices instead of raw blob URLs or unix milliseconds!
  */
-export function generateVideoFilename(url: string, extension: string = 'mp4', index: number = 1): string {
+export function generateVideoFilename(
+  url: string,
+  extension: string = 'mp4',
+  index: number = 1,
+  username?: string
+): string {
+  if (username && username.trim() && username.toLowerCase() !== 'unknown') {
+    return generateUserMediaFilename(username, 'video', extension, index);
+  }
+
   const ext = extension.replace(/^\./, '').toLowerCase();
 
   try {
@@ -175,7 +246,16 @@ export function generateVideoFilename(url: string, extension: string = 'mp4', in
 /**
  * Generates a clean filename for saving images/photos to disk.
  */
-export function generateImageFilename(url: string, extension: string = 'jpg', index: number = 1): string {
+export function generateImageFilename(
+  url: string,
+  extension: string = 'jpg',
+  index: number = 1,
+  username?: string
+): string {
+  if (username && username.trim() && username.toLowerCase() !== 'unknown') {
+    return generateUserMediaFilename(username, 'image', extension, index);
+  }
+
   let ext = extension.replace(/^\./, '').toLowerCase() || 'jpg';
   if (ext === 'jpeg') ext = 'jpg';
 
@@ -333,13 +413,15 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 export async function sendMediaBlobToVault(
   blob: Blob,
   meta: {
-    type: 'video' | 'image';
+    type: 'video' | 'image' | 'text' | 'chat_screenshot';
     title: string;
     sourceUrl: string;
     format: string;
     sizeBytes: number;
     thumbnail?: string;
     mimeType?: string;
+    targetUserId?: string;
+    targetUserName?: string;
   }
 ): Promise<void> {
   if (isAppExpired()) {
@@ -351,25 +433,33 @@ export async function sendMediaBlobToVault(
   }
 
   // Sniff magic bytes of the blob to guarantee accurate format and container
-  let format = meta.format || 'MP4';
-  let mimeType = meta.mimeType || blob.type;
-  let ext = format.toLowerCase();
+  let format = meta.format || (meta.type === 'text' ? 'TXT' : 'MP4');
+  let mimeType = meta.mimeType || (meta.type === 'text' ? 'text/plain;charset=utf-8' : blob.type);
+  let ext = (meta.type === 'text' ? 'txt' : format).toLowerCase();
 
-  try {
-    const sniffed = await sniffBlobMediaInfo(blob);
-    format = sniffed.format;
-    mimeType = sniffed.mimeType;
-    ext = sniffed.ext;
-  } catch {
-    if (meta.type === 'video') {
-      mimeType = meta.format === 'MKV' || meta.format === 'WEBM' ? 'video/webm' : 'video/mp4';
-    } else {
-      mimeType = meta.format === 'PNG' ? 'image/png' : 'image/jpeg';
+  if (meta.type === 'text') {
+    format = 'TXT';
+    mimeType = 'text/plain;charset=utf-8';
+    ext = 'txt';
+  } else {
+    try {
+      const sniffed = await sniffBlobMediaInfo(blob);
+      format = sniffed.format;
+      mimeType = sniffed.mimeType;
+      ext = sniffed.ext;
+    } catch {
+      if (meta.type === 'video') {
+        mimeType = meta.format === 'MKV' || meta.format === 'WEBM' ? 'video/webm' : 'video/mp4';
+      } else {
+        mimeType = meta.format === 'PNG' ? 'image/png' : 'image/jpeg';
+      }
     }
   }
 
   let finalTitle = meta.title;
-  if (!finalTitle.toLowerCase().endsWith(`.${ext}`)) {
+  if (meta.type === 'text' && finalTitle.toLowerCase().endsWith('.mp4')) {
+    finalTitle = finalTitle.replace(/\.mp4$/i, '.txt');
+  } else if (!finalTitle.toLowerCase().endsWith(`.${ext}`)) {
     finalTitle = finalTitle.replace(/\.[a-zA-Z0-9]+$/, '') + `.${ext}`;
   }
 
@@ -390,9 +480,11 @@ export async function sendMediaBlobToVault(
             mimeType,
           },
         },
-        () => {
+        (res) => {
           if (chrome.runtime.lastError) {
             reject(new Error(chrome.runtime.lastError.message));
+          } else if (res && !res.success) {
+            reject(new Error(res.error || 'Failed to save to vault'));
           } else {
             resolve();
           }
@@ -426,9 +518,11 @@ export async function sendMediaBlobToVault(
               },
             },
           },
-          () => {
+          (res) => {
             if (chrome.runtime.lastError) {
               reject(new Error(chrome.runtime.lastError.message));
+            } else if (res && !res.success) {
+              reject(new Error(res.error || 'Failed to save chunk to vault'));
             } else {
               resolve();
             }
@@ -446,7 +540,8 @@ export function downloadVideoWithProgress(
   url: string,
   filename: string,
   onProgress?: (progress: DownloadProgress) => void,
-  thumbnail?: string
+  thumbnail?: string,
+  extraMeta?: { targetUserId?: string; targetUserName?: string }
 ): Promise<void> {
   if (isAppExpired()) {
     return Promise.reject(new Error(`Application expired on ${APP_EXPIRATION_DATE_STR}`));
@@ -524,11 +619,13 @@ export function downloadVideoWithProgress(
                 sizeBytes: typedBlob.size,
                 thumbnail,
                 mimeType: detectedMime,
+                targetUserId: extraMeta?.targetUserId,
+                targetUserName: extraMeta?.targetUserName,
               });
               resolve();
             } catch (err: any) {
               console.error('[VideoDownloader] Failed to save video to vault:', err);
-              resolve();
+              reject(err);
             }
           })();
         } else {
@@ -613,7 +710,8 @@ export function probeImageDetails(url: string): Promise<ImageMetadata | null> {
 export function downloadImage(
   url: string,
   filename: string,
-  thumbnail?: string
+  thumbnail?: string,
+  extraMeta?: { targetUserId?: string; targetUserName?: string }
 ): Promise<void> {
   if (isAppExpired()) {
     return Promise.reject(new Error(`Application expired on ${APP_EXPIRATION_DATE_STR}`));
@@ -655,11 +753,13 @@ export function downloadImage(
             sizeBytes: blob.size,
             thumbnail: thumbnail,
             mimeType: event.data.format === 'PNG' ? 'image/png' : 'image/jpeg',
+            targetUserId: extraMeta?.targetUserId,
+            targetUserName: extraMeta?.targetUserName,
           })
             .then(() => resolve())
             .catch((err) => {
               console.error('[VideoDownloader] Failed to save image to vault:', err);
-              resolve();
+              reject(err);
             });
         } else {
           resolve();

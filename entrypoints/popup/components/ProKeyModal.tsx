@@ -23,6 +23,7 @@ export const ProKeyModal: React.FC<ProKeyModalProps> = ({ onClose, onActivated }
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showKeyInput, setShowKeyInput] = useState(false);
 
   useEffect(() => {
     refreshStatus();
@@ -73,7 +74,9 @@ export const ProKeyModal: React.FC<ProKeyModalProps> = ({ onClose, onActivated }
               <Sparkles size={20} color="#fbbf24" />
             </span>
             <div className="v-modal-text">
-              <h3 className="v-modal-title">Pro License Activation</h3>
+              <h3 className="v-modal-title">
+                {isProActive ? 'Pro Mode Status' : 'Pro License Activation'}
+              </h3>
               <div className="v-modal-subtitle">
                 {isProActive ? (
                   <span className="v-pro-active-badge">
@@ -137,30 +140,80 @@ export const ProKeyModal: React.FC<ProKeyModalProps> = ({ onClose, onActivated }
             </div>
           )}
 
-          {/* Key Input Form */}
-          <form onSubmit={handleActivate} className="v-key-form">
-            <label className="v-input-label">Enter Pro License Key</label>
-            <div className="v-input-field-wrap">
-              <Key size={15} className="v-field-icon" />
-              <input
-                type="text"
-                className="v-text-input"
-                placeholder="PRO-PRO-XXXXXXXX-XXXX-XXXXXXXXXXXX"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                autoFocus
-              />
+          {/* If Pro is active, show the activated message and Done button instead of asking for code again */}
+          {isProActive && !showKeyInput ? (
+            <div className="v-pro-active-box">
+              <div className="v-pro-active-message">
+                <CheckCircle size={20} color="#10b981" style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <h4 className="v-pro-active-title">Pro mode is activated</h4>
+                  <p className="v-pro-active-desc">
+                    Your Pro license is active and all features are unlocked. You do not need to enter a license key again.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="v-submit-btn pro-btn"
+                onClick={onClose}
+                style={{ marginTop: 8 }}
+              >
+                <CheckCircle size={15} style={{ marginRight: 6 }} /> Done
+              </button>
+
+              <div style={{ marginTop: 8, textAlign: 'center' }}>
+                <button
+                  type="button"
+                  className="v-toggle-key-input-btn"
+                  onClick={() => setShowKeyInput(true)}
+                >
+                  Have a different license key? Click here to switch
+                </button>
+              </div>
             </div>
-            <button type="submit" className="v-submit-btn pro-btn" disabled={loading}>
-              {loading ? (
-                'Verifying Key...'
-              ) : (
-                <>
-                  <Sparkles size={15} style={{ marginRight: 6 }} /> Activate Pro Features
-                </>
+          ) : (
+            <form onSubmit={handleActivate} className="v-key-form">
+              {isProActive && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className="v-toggle-key-input-btn"
+                    onClick={() => {
+                      setShowKeyInput(false);
+                      setError(null);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
-            </button>
-          </form>
+              <label className="v-input-label">
+                {isProActive ? 'Enter New License Key' : 'Enter Pro License Key'}
+              </label>
+              <div className="v-input-field-wrap">
+                <Key size={15} className="v-field-icon" />
+                <input
+                  type="text"
+                  className="v-text-input"
+                  placeholder="PRO-PRO-XXXXXXXX-XXXX-XXXXXXXXXXXX"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <button type="submit" className="v-submit-btn pro-btn" disabled={loading}>
+                {loading ? (
+                  'Verifying Key...'
+                ) : (
+                  <>
+                    <Sparkles size={15} style={{ marginRight: 6 }} />{' '}
+                    {isProActive ? 'Update License Key' : 'Activate Pro Features'}
+                  </>
+                )}
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Footer */}

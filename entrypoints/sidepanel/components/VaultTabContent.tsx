@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { VaultItem, VaultMediaType } from '@/types/vault';
 import { vaultStorage } from '@/services/vaultStorage';
+import { formatBytes } from '@/utils/downloader';
 import {
   Film,
   Image as ImageIcon,
@@ -28,6 +29,8 @@ interface VaultTabContentProps {
   onPreview: (item: VaultItem) => void;
   onItemDeleted: () => void;
   onShowToast: (msg: string) => void;
+  isFiltered?: boolean;
+  onClearFilter?: () => void;
 }
 
 const VaultThumb: React.FC<{ item: VaultItem }> = ({ item }) => {
@@ -86,6 +89,8 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
   onPreview,
   onItemDeleted,
   onShowToast,
+  isFiltered,
+  onClearFilter,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isSelectMode, setIsSelectMode] = useState<boolean>(false);
@@ -100,7 +105,11 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
 
   const handleCopy = async (e: React.MouseEvent, item: VaultItem) => {
     e.stopPropagation();
-    const res = await vaultStorage.copyItemToClipboard(item);
+    const itemToCopy =
+      item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
+        ? { ...item, title: item.title.replace(/\.mp4$/i, '.txt'), format: 'TXT' }
+        : item;
+    const res = await vaultStorage.copyItemToClipboard(itemToCopy);
     if (res.success) {
       setCopiedId(item.id);
       onShowToast(res.message);
@@ -203,11 +212,7 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
   };
 
   const formatSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const mb = bytes / (1024 * 1024);
-    if (mb >= 1) return `${mb.toFixed(1)} MB`;
-    const kb = bytes / 1024;
-    return `${kb.toFixed(0)} KB`;
+    return formatBytes(bytes);
   };
 
   const formatDate = (timestamp: number) => {
@@ -222,6 +227,28 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
   };
 
   if (items.length === 0) {
+    if (isFiltered) {
+      return (
+        <div className="sp-empty-tab">
+          <Inbox size={32} color="#64748b" />
+          <div className="sp-empty-title">No matching media found</div>
+          <div className="sp-empty-desc">
+            No {type === 'video' ? 'videos' : type === 'image' ? 'images' : type === 'chat_screenshot' ? 'screenshots' : 'notes'} match the selected user filter.
+          </div>
+          {onClearFilter && (
+            <button
+              type="button"
+              className="sp-btn-secondary"
+              style={{ marginTop: 12, padding: '6px 14px', fontSize: 12, cursor: 'pointer' }}
+              onClick={onClearFilter}
+            >
+              Clear User Filter
+            </button>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="sp-empty-tab">
         <Inbox size={32} color="#64748b" />
@@ -391,40 +418,21 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
 
             {/* Details Column */}
             <div className="sp-card-main">
-              {/* Title */}
+              {/* Title: <username>-<date>.<extension> */}
               <div className="sp-card-title-row">
                 <span className="sp-card-title" title={item.title}>
-                  {item.title}
+                  {item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
+                    ? item.title.replace(/\.mp4$/i, '.txt')
+                    : item.title}
                 </span>
               </div>
 
-              {/* Chat between users (for chat screenshots and texts) */}
-              {(item.type === 'chat_screenshot' || item.type === 'text') && item.chatMeta && (
-                <div className="sp-chat-users-row">
-                  <Users size={12} color="#a78bfa" style={{ flexShrink: 0, marginRight: 4 }} />
-                  <span className="sp-chat-users-label">
-                    <strong>Chat between:</strong>{' '}
-                    {item.chatMeta.participants?.length > 0
-                      ? item.chatMeta.participants.join(' ↔ ')
-                      : 'Chat Members'}
-                  </span>
-                  {item.chatMeta.messageCount > 0 && (
-                    <span className="sp-msg-count-pill">
-                      {item.chatMeta.messageCount} msgs
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {/* Date & Time + Badges */}
+              {/* Sub label: [filetype] [file size] */}
               <div className="sp-card-meta-row">
-                <span className={`sp-badge ${item.type}`}>{item.format}</span>
-                <span className="sp-meta-size">{formatSize(item.sizeBytes)}</span>
-                <span className="sp-dot">•</span>
-                <span className="sp-meta-date">
-                  <Calendar size={11} style={{ marginRight: 3, display: 'inline' }} />
-                  {formatDate(item.createdAt)}
+                <span className={`sp-badge ${item.type}`}>
+                  {item.type === 'text' ? 'TXT' : item.format || 'MP4'}
                 </span>
+                <span className="sp-meta-size">{formatSize(item.sizeBytes)}</span>
               </div>
             </div>
 

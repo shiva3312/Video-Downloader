@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { VaultItem } from '@/types/vault';
 import { vaultStorage } from '@/services/vaultStorage';
+import { formatBytes } from '@/utils/downloader';
 import {
   Film,
   Image as ImageIcon,
@@ -90,11 +91,7 @@ export const RecentVaultList: React.FC<RecentVaultListProps> = ({
   };
 
   const formatSize = (bytes: number) => {
-    if (!bytes || bytes === 0) return '0 B';
-    const mb = bytes / (1024 * 1024);
-    if (mb >= 1) return `${mb.toFixed(1)} MB`;
-    const kb = bytes / 1024;
-    return `${kb.toFixed(0)} KB`;
+    return formatBytes(bytes);
   };
 
   const timeAgo = (timestamp: number) => {
@@ -144,11 +141,15 @@ export const RecentVaultList: React.FC<RecentVaultListProps> = ({
           <div className="v-item-info">
             <div className="v-item-title-row">
               <span className="v-item-title" title={item.title}>
-                {item.title}
+                {item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
+                  ? item.title.replace(/\.mp4$/i, '.txt')
+                  : item.title}
               </span>
             </div>
             <div className="v-item-meta-row">
-              <span className={`v-format-pill ${item.type}`}>{item.format}</span>
+              <span className={`v-format-pill ${item.type}`}>
+                {item.type === 'text' ? 'TXT' : item.format || 'MP4'}
+              </span>
               <span className="v-meta-size">{formatSize(item.sizeBytes)}</span>
               <span className="v-dot">•</span>
               <span className="v-meta-time">{timeAgo(item.createdAt)}</span>

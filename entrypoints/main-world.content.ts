@@ -46,6 +46,73 @@ export default defineContentScript({
 
     console.log('[VideoDownloader:MainWorld] Initialized high-performance streaming in MAIN world.');
 
+    // Expose Snapchat Friend tracker helper in the MAIN world so developers can run
+    // window.__vdSnapchatTracker.getCurrentUser() directly in DevTools 'top' console
+    if (window.location.hostname.includes('snapchat.com')) {
+      (window as any).__vdSnapchatTracker = {
+        getCurrentUser: () => {
+          let name: string | null = null;
+          let matchedId: string | null = null;
+          try {
+            const el = document.querySelector<HTMLElement>(
+              "#root [role='presentation'] [id^='downshift-'][id$='-toggle-button'], #root [role='presentation'] button[id*='downshift'][id*='toggle-button']"
+            );
+            if (el && typeof el.innerText === 'string') {
+              name = el.innerText.trim();
+              matchedId = el.id || null;
+            }
+          } catch {}
+
+          const match = window.location.pathname.match(/\/web\/([a-zA-Z0-9_-]+)/i);
+          const id = match ? match[1] : null;
+
+          return {
+            id,
+            name,
+            matchedId,
+            url: window.location.href,
+          };
+        },
+        getAllUsers: async () => {
+          return new Promise((resolve) => {
+            try {
+              const req = indexedDB.open('SnapchatUserDB', 1);
+              req.onupgradeneeded = () => {
+                try {
+                  const db = req.result;
+                  if (!db.objectStoreNames.contains('tracked_users')) {
+                    db.createObjectStore('tracked_users', { keyPath: 'id' });
+                  }
+                } catch {}
+              };
+              req.onsuccess = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains('tracked_users')) {
+                  try { db.close(); } catch {}
+                  resolve([]);
+                  return;
+                }
+                const tx = db.transaction('tracked_users', 'readonly');
+                const store = tx.objectStore('tracked_users');
+                const getReq = store.getAll();
+                getReq.onsuccess = () => {
+                  try { db.close(); } catch {}
+                  resolve(getReq.result || []);
+                };
+                getReq.onerror = () => {
+                  try { db.close(); } catch {}
+                  resolve([]);
+                };
+              };
+              req.onerror = () => resolve([]);
+            } catch {
+              resolve([]);
+            }
+          });
+        },
+      };
+    }
+
     // Stop blur events from propagating or hiding elements
     window.addEventListener('blur', (e) => e.stopImmediatePropagation(), true);
     document.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);

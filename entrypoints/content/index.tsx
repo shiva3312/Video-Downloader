@@ -7,12 +7,19 @@ import DownloadManagerWidget from './DownloadManagerWidget';
 import { downloadStore } from '@/stores/downloadStore';
 import { ChatSelectionManager } from './chat/ChatSelectionController';
 import {
+  initSnapchatUserTracker,
+  extractSnapchatChatId,
+  extractTargetUserName,
+} from './chat/snapchatUserTracker';
+import { snapchatUserService } from '@/services/snapchatUserService';
+import {
   downloadVideoWithProgress,
   downloadImage,
   generateFriendlyVideoName,
   generateFriendlyImageName,
   generateVideoFilename,
   generateImageFilename,
+  generateUserMediaFilename,
   getImageResolutionLabel,
   isImageUrl,
 } from '@/utils/downloader';
@@ -81,6 +88,15 @@ export default defineContentScript({
 
     // 2. Mount Chat Range Selector for Snapchat Web & modern chat UIs
     const chatSelectionManager = new ChatSelectionManager();
+
+    // 2b. Initialize silent background friend tracker on Snapchat Web
+    if (window.location.hostname.includes('snapchat.com')) {
+      try {
+        initSnapchatUserTracker();
+      } catch (e) {
+        console.warn('[VideoDownloader] Snapchat user tracker init error:', e);
+      }
+    }
 
     // 3. Global message listener from Main World bridge to update downloadStore
     window.addEventListener('message', (event: MessageEvent) => {
@@ -769,7 +785,15 @@ export default defineContentScript({
       }
 
       if (message.type === 'TRIGGER_TAB_DOWNLOAD') {
-        const { url, filename, title, mediaType } = message.payload;
+        const {
+          url,
+          filename,
+          title,
+          mediaType,
+          targetUserId: msgUserId,
+          targetUserName: msgUserName,
+        } = message.payload || {};
+
         const allImages = Array.from(document.querySelectorAll<HTMLImageElement>('img'));
         const isImg =
           mediaType === 'image' ||
@@ -779,25 +803,70 @@ export default defineContentScript({
           filename?.endsWith('.png') ||
           filename?.endsWith('.webp');
 
-        if (isImg) {
-          const safeFilename = filename || generateImageFilename(url, 'jpg', 1);
-          const task = downloadStore.addTask(url, safeFilename, undefined, 'JPG', title);
-          downloadImage(url, task.filename)
-            .then(() => {
-              downloadStore.setCompleted(url);
-              sendResponse({ success: true });
+        (async () => {
+          let targetUserId = msgUserId || extractSnapchatChatId();
+          let targetUserName = msgUserName || extractTargetUserName();
+          if (targetUserId && (!targetUserName || targetUserName === 'Unknown')) {
+            try {
+              const tracked = await snapchatUserService.getUser(targetUserId);
+              if (tracked?.name && tracked.name !== 'Unknown') {
+                targetUserName = tracked.name;
+              }
+            } catch {}
+          }
+
+          if (isImg) {
+            const ext = filename?.endsWith('.png') ? 'png' : 'jpg';
+            const safeFilename =
+              filename ||
+              (targetUserName
+                ? generateUserMediaFilename(targetUserName, 'image', ext)
+                : generateImageFilename(url, ext, 1));
+            const task = downloadStore.addTask(
+              url,
+              safeFilename,
+              undefined,
+              ext.toUpperCase(),
+              title || safeFilename
+            );
+            downloadImage(url, task.filename, undefined, {
+              targetUserId: targetUserId || undefined,
+              targetUserName: targetUserName || undefined,
             })
-            .catch((err) => {
-              downloadStore.setError(url, err.message);
-              sendResponse({ success: false, error: err.message });
-            });
-        } else {
-          const safeFilename = filename || generateVideoFilename(url, 'mp4', 1);
-          const task = downloadStore.addTask(url, safeFilename, undefined, 'MP4', title);
-          downloadVideoWithProgress(url, task.filename)
-            .then(() => sendResponse({ success: true }))
-            .catch((err) => sendResponse({ success: false, error: err.message }));
-        }
+              .then(() => {
+                downloadStore.setCompleted(url);
+                sendResponse({ success: true });
+              })
+              .catch((err) => {
+                downloadStore.setError(url, err.message);
+                sendResponse({ success: false, error: err.message });
+              });
+          } else {
+            const ext = filename?.endsWith('.webm')
+              ? 'webm'
+              : filename?.endsWith('.mkv')
+              ? 'mkv'
+              : 'mp4';
+            const safeFilename =
+              filename ||
+              (targetUserName
+                ? generateUserMediaFilename(targetUserName, 'video', ext)
+                : generateVideoFilename(url, ext, 1));
+            const task = downloadStore.addTask(
+              url,
+              safeFilename,
+              undefined,
+              ext.toUpperCase(),
+              title || safeFilename
+            );
+            downloadVideoWithProgress(url, task.filename, undefined, undefined, {
+              targetUserId: targetUserId || undefined,
+              targetUserName: targetUserName || undefined,
+            })
+              .then(() => sendResponse({ success: true }))
+              .catch((err) => sendResponse({ success: false, error: err.message }));
+          }
+        })();
         return true;
       }
 

@@ -13,7 +13,8 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
-    "key": "node scripts/generate-key.mjs"
+    "key": "node scripts/generate-key.mjs",
+    "postinstall": "node scripts/patch-rolldown.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.460.0",

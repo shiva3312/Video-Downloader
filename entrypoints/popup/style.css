@@ -1235,6 +1235,53 @@ body {
   color: #a7f3d0;
 }
 
+/* Pro Active Confirmation Box */
+.v-pro-active-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.v-pro-active-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.v-pro-active-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #10b981;
+  margin: 0 0 3px 0;
+}
+
+.v-pro-active-desc {
+  font-size: 10px;
+  color: #cbd5e1;
+  margin: 0;
+  line-height: 1.35;
+}
+
+.v-toggle-key-input-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 10px;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 3px 6px;
+  transition: color 0.15s;
+}
+
+.v-toggle-key-input-btn:hover {
+  color: #38bdf8;
+}
+
 .v-test-keys-section {
   margin-top: 10px;
   border-top: 1px solid #334155;

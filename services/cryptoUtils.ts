@@ -87,7 +87,7 @@ export async function verifyPassword(
  */
 export async function computeSha256(data: string | Uint8Array): Promise<string> {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const hash = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
   return bytesToHex(new Uint8Array(hash));
 }
 

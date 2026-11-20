@@ -125,6 +125,36 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (message.type === 'CHECK_VAULT_ITEM_EXISTS') {
+      (async () => {
+        try {
+          const session = await authService.getActiveSession();
+          if (!session?.userId) {
+            sendResponse({ exists: false, reason: 'NOT_AUTHENTICATED' });
+            return;
+          }
+          const { url, title, sizeBytes, type } = message.payload || {};
+          const found = await vaultStorage.findItemByUrlOrDetails(session.userId, {
+            sourceUrl: url,
+            title,
+            sizeBytes,
+            type,
+          });
+          if (found) {
+            sendResponse({
+              exists: true,
+              item: { id: found.id, title: found.title, createdAt: found.createdAt },
+            });
+          } else {
+            sendResponse({ exists: false });
+          }
+        } catch (err: any) {
+          sendResponse({ exists: false, error: err?.message });
+        }
+      })();
+      return true;
+    }
+
     if (message.type === 'VAULT_SAVE_ITEM') {
       if (isAppExpired()) {
         sendResponse({ success: false, error: 'APPLICATION_EXPIRED' });

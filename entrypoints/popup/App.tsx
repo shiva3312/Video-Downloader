@@ -72,6 +72,7 @@ export const App: React.FC = () => {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [savingItemId, setSavingItemId] = useState<number | string | null>(null);
   const [savingTitle, setSavingTitle] = useState<string>('');
+  const [savedUrls, setSavedUrls] = useState<Set<string>>(new Set());
 
   const pollIntervalRef = useRef<any>(null);
 
@@ -103,6 +104,36 @@ export const App: React.FC = () => {
       chrome.runtime.onMessage.removeListener(handleRuntimeMsg);
     };
   }, []);
+
+  // Check which detected items are already saved in the vault
+  useEffect(() => {
+    if (!session?.userId || detectedVideos.length === 0) return;
+
+    let isMounted = true;
+    (async () => {
+      try {
+        const foundSet = new Set<string>();
+        for (const vid of detectedVideos) {
+          const isImg =
+            vid.mediaType === 'image' || vid.type.includes('Photo') || vid.type.includes('Image');
+          const found = await vaultStorage.findItemByUrlOrDetails(session.userId, {
+            sourceUrl: vid.src,
+            sizeBytes: vid.sizeBytes,
+            type: isImg ? 'image' : 'video',
+          });
+          if (found) {
+            foundSet.add(vid.src);
+            if (vid.id) foundSet.add(String(vid.id));
+          }
+        }
+        if (isMounted) setSavedUrls(foundSet);
+      } catch {}
+    })();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [session, detectedVideos, recentRefresh]);
 
   const initAuthAndPage = async () => {
     const safetyTimer = setTimeout(() => {
@@ -260,6 +291,23 @@ export const App: React.FC = () => {
       (isImage
         ? generateFriendlyImageName(item.src, item.index || item.id || 1)
         : generateFriendlyVideoName(item.src, item.index || item.id || 1));
+
+    // Duplicate prevention: check if item is already saved in vault
+    const existing = await vaultStorage.findItemByUrlOrDetails(session.userId, {
+      sourceUrl: item.src,
+      title,
+      sizeBytes: item.sizeBytes,
+      type: isImage ? 'image' : 'video',
+    });
+
+    if (existing || savedUrls.has(item.src) || (item.id && savedUrls.has(String(item.id)))) {
+      const confirmAgain = window.confirm(
+        `"${existing?.title || title}" is already saved in your Private Vault.\n\nDo you want to save it again?`
+      );
+      if (!confirmAgain) {
+        return;
+      }
+    }
 
     const itemKey = item.id || item.src;
     setSavingItemId(itemKey);
@@ -661,44 +709,59 @@ export const App: React.FC = () => {
                           0 KB
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          className={`vd-action-btn vault-save-btn ${savingItemId === (vid.id || vid.src) ? 'saving' : ''}`}
-                          disabled={savingItemId === (vid.id || vid.src)}
-                          onClick={() => handleSaveDetectedToVault(vid)}
-                          title={
-                            savingItemId === (vid.id || vid.src)
-                              ? 'Saving to Vault in progress...'
-                              : 'Save to Vault (Protected in-app storage, hidden from PC)'
-                          }
-                          style={{
-                            width: 'auto',
-                            padding: '3px 8px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            background:
-                              savingItemId === (vid.id || vid.src)
-                                ? 'rgba(56, 189, 248, 0.22)'
-                                : 'rgba(56, 189, 248, 0.12)',
-                            borderColor: '#38bdf8',
-                            color: '#38bdf8',
-                            fontSize: 11,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {savingItemId === (vid.id || vid.src) ? (
-                            <>
-                              <Loader2 size={13} className="vd-icon-spin" />
-                              <span>Saving in progress...</span>
-                            </>
-                          ) : (
-                            <>
-                              <ShieldCheck size={13} />
-                              <span>Save</span>
-                            </>
-                          )}
-                        </button>
+                        (() => {
+                          const isAlreadySaved =
+                            savedUrls.has(vid.src) || (vid.id && savedUrls.has(String(vid.id)));
+                          return (
+                            <button
+                              type="button"
+                              className={`vd-action-btn vault-save-btn ${savingItemId === (vid.id || vid.src) ? 'saving' : ''}`}
+                              disabled={savingItemId === (vid.id || vid.src)}
+                              onClick={() => handleSaveDetectedToVault(vid)}
+                              title={
+                                savingItemId === (vid.id || vid.src)
+                                  ? 'Saving to Vault in progress...'
+                                  : isAlreadySaved
+                                  ? 'Already saved in Vault! Click to save again.'
+                                  : 'Save to Vault (Protected in-app storage, hidden from PC)'
+                              }
+                              style={{
+                                width: 'auto',
+                                padding: '3px 8px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                background:
+                                  savingItemId === (vid.id || vid.src)
+                                    ? 'rgba(56, 189, 248, 0.22)'
+                                    : isAlreadySaved
+                                    ? 'rgba(16, 185, 129, 0.16)'
+                                    : 'rgba(56, 189, 248, 0.12)',
+                                borderColor: isAlreadySaved ? '#10b981' : '#38bdf8',
+                                color: isAlreadySaved ? '#10b981' : '#38bdf8',
+                                fontSize: 11,
+                                fontWeight: 600,
+                              }}
+                            >
+                              {savingItemId === (vid.id || vid.src) ? (
+                                <>
+                                  <Loader2 size={13} className="vd-icon-spin" />
+                                  <span>Saving in progress...</span>
+                                </>
+                              ) : isAlreadySaved ? (
+                                <>
+                                  <Check size={13} />
+                                  <span>Saved</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ShieldCheck size={13} />
+                                  <span>Save</span>
+                                </>
+                              )}
+                            </button>
+                          );
+                        })()
                       )}
                     </div>
                   </div>

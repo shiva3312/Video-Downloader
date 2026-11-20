@@ -8,6 +8,7 @@ import {
   encryptString,
   decryptString,
   importKeyFromHex,
+  computeSha256,
 } from './cryptoUtils';
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -282,8 +283,9 @@ class VaultStorage {
       storedItem.title = '🔒 Encrypted Media'; // Shielded placeholder at rest
     }
 
-    // 5. Encrypt source URL at rest
+    // 5. Encrypt source URL at rest & store deterministic hash for duplicate detection
     if (itemInput.sourceUrl) {
+      storedItem.sourceUrlHash = await computeSha256(itemInput.sourceUrl);
       const { ciphertextBase64, ivHex: urlIv } = await encryptString(itemInput.sourceUrl, encKey);
       storedItem.encryptedSourceUrl = `${urlIv}:${ciphertextBase64}`;
       storedItem.sourceUrl = ''; // Stripped at rest
@@ -537,6 +539,89 @@ class VaultStorage {
         resolve(decrypted);
       };
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  /**
+   * Checks if an item with a matching source URL, title, or media characteristics is already saved in the vault.
+   */
+  public async findItemByUrlOrDetails(
+    userId: string,
+    criteria: { sourceUrl?: string; title?: string; sizeBytes?: number; type?: string }
+  ): Promise<VaultItem | null> {
+    const db = await this.getDB();
+    const encKey = await this.getActiveEncryptionKey();
+    if (!encKey) return null;
+
+    let targetHash = '';
+    if (criteria.sourceUrl) {
+      targetHash = await computeSha256(criteria.sourceUrl);
+    }
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_ITEMS, 'readonly');
+        const store = tx.objectStore(STORE_ITEMS);
+        const index = store.index('userId');
+        const req = index.getAll(IDBKeyRange.only(userId));
+
+        req.onsuccess = async () => {
+          const rawItems: any[] = req.result || [];
+          if (rawItems.length === 0) {
+            resolve(null);
+            return;
+          }
+
+          // 1. Fast match: by sourceUrlHash
+          if (targetHash) {
+            const hashMatch = rawItems.find((r) => r.sourceUrlHash === targetHash);
+            if (hashMatch) {
+              const decrypted = await this.decryptItem(hashMatch, encKey);
+              resolve(decrypted);
+              return;
+            }
+          }
+
+          // 2. Match: by exact sizeBytes & type (for media with known non-zero size > 10KB)
+          if (criteria.sizeBytes && criteria.sizeBytes > 10240) {
+            const sizeMatch = rawItems.find(
+              (r) =>
+                r.sizeBytes === criteria.sizeBytes &&
+                (!criteria.type || r.type === criteria.type)
+            );
+            if (sizeMatch) {
+              const decrypted = await this.decryptItem(sizeMatch, encKey);
+              resolve(decrypted);
+              return;
+            }
+          }
+
+          // 3. Fallback: decrypt items to check sourceUrl or title
+          for (const raw of rawItems) {
+            if (criteria.type && raw.type !== criteria.type) {
+              continue;
+            }
+            if (criteria.sizeBytes && raw.sizeBytes && Math.abs(raw.sizeBytes - criteria.sizeBytes) > 1024) {
+              continue;
+            }
+            const it = await this.decryptItem(raw, encKey);
+            if (criteria.sourceUrl && it.sourceUrl && it.sourceUrl === criteria.sourceUrl) {
+              resolve(it);
+              return;
+            }
+            if (criteria.title && it.title && it.title === criteria.title) {
+              resolve(it);
+              return;
+            }
+          }
+
+          resolve(null);
+        };
+
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
     });
   }
 

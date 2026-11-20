@@ -83,6 +83,15 @@ export async function verifyPassword(
 }
 
 /**
+ * Computes standard SHA-256 hash of a string or byte array.
+ */
+export async function computeSha256(data: string | Uint8Array): Promise<string> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return bytesToHex(new Uint8Array(hash));
+}
+
+/**
  * Computes HMAC-SHA-256 signature for license keys.
  */
 export async function computeHmacSha256(message: string, secret: string): Promise<string> {

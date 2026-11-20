@@ -22,6 +22,8 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
   const [fileSize, setFileSize] = useState<string | null>(null);
   const [taskState, setTaskState] = useState<DownloadTask | undefined>(undefined);
   const [currentSrc, setCurrentSrc] = useState<string>('');
+  const [isSavedInVault, setIsSavedInVault] = useState<boolean>(false);
+  const [savedTitle, setSavedTitle] = useState<string>('');
 
   const getSource = (): string => {
     let src = video.currentSrc || video.src;
@@ -138,6 +140,47 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
     };
   }, [video, currentSrc]);
 
+  // Check if item is already in vault
+  useEffect(() => {
+    const src = currentSrc || getSource();
+    if (!src) return;
+
+    let isMounted = true;
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'CHECK_VAULT_ITEM_EXISTS',
+          payload: {
+            url: src,
+            type: 'video',
+          },
+        },
+        (res) => {
+          if (chrome.runtime.lastError) return;
+          if (isMounted && res?.exists) {
+            setIsSavedInVault(true);
+            if (res.item?.title) setSavedTitle(res.item.title);
+          }
+        }
+      );
+    } catch {}
+
+    const handleRuntimeMsg = (msg: any) => {
+      if (msg?.type === 'VAULT_ITEM_SAVED') {
+        const item = msg.payload;
+        if (item?.type === 'video') {
+          setIsSavedInVault(true);
+        }
+      }
+    };
+
+    chrome.runtime.onMessage.addListener(handleRuntimeMsg);
+    return () => {
+      isMounted = false;
+      chrome.runtime.onMessage.removeListener(handleRuntimeMsg);
+    };
+  }, [currentSrc]);
+
   const captureThumbnail = (): string | undefined => {
     try {
       if (video.videoWidth > 0 && video.videoHeight > 0) {
@@ -173,6 +216,17 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
     if (taskState?.status === 'paused') {
       downloadStore.resumeTask(src);
       return;
+    }
+
+    // Duplicate prevention: If already saved, ask for confirmation before saving again
+    if (taskState?.status === 'completed' || isSavedInVault) {
+      const nameToDisplay = taskState?.title || savedTitle || generateFriendlyVideoName(src, 1);
+      const confirmAgain = window.confirm(
+        `"${nameToDisplay}" is already saved in your Private Vault.\n\nDo you want to save it again?`
+      );
+      if (!confirmAgain) {
+        return;
+      }
     }
 
     // Use proper extension based on probed format (MKV for matroska to preserve Opus audio!)
@@ -234,7 +288,7 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
       <button
         type="button"
         className={`vd-button ${
-          status === 'completed'
+          status === 'completed' || (status === 'idle' && isSavedInVault)
             ? 'vd-status-success'
             : status === 'paused'
             ? 'vd-status-paused'
@@ -250,12 +304,12 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
             ? 'Click to pause'
             : status === 'paused'
             ? 'Click to resume saving'
-            : status === 'completed'
-            ? 'Video saved to Vault! View in Side Panel or extension popup.'
+            : status === 'completed' || isSavedInVault
+            ? 'Already saved in Vault! Click to save again.'
             : 'Save Video to Vault (Hidden from PC)'
         }
       >
-        {status === 'idle' && (
+        {status === 'idle' && !isSavedInVault && (
           <>
             {/* Save / Shield Icon */}
             <svg
@@ -345,7 +399,7 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
           </>
         )}
 
-        {status === 'completed' && (
+        {(status === 'completed' || (status === 'idle' && isSavedInVault)) && (
           <>
             {/* Checkmark */}
             <svg
@@ -360,7 +414,9 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
             >
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span>Saved to Vault!</span>
+            <span>Saved in Vault!</span>
+            <span className="vd-badge-format">{displayFormat}</span>
+            {resolution && <span className="vd-badge-resolution">{resolution}</span>}
           </>
         )}
 

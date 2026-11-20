@@ -18,6 +18,8 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
   const [fileSize, setFileSize] = useState<string | null>(null);
   const [taskState, setTaskState] = useState<DownloadTask | undefined>(undefined);
   const [currentSrc, setCurrentSrc] = useState<string>('');
+  const [isSavedInVault, setIsSavedInVault] = useState<boolean>(false);
+  const [savedTitle, setSavedTitle] = useState<string>('');
 
   const getSource = (): string => {
     return image.currentSrc || image.src || '';
@@ -123,6 +125,47 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
     };
   }, [image, currentSrc]);
 
+  // Check if item is already in vault
+  useEffect(() => {
+    const src = currentSrc || getSource();
+    if (!src) return;
+
+    let isMounted = true;
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'CHECK_VAULT_ITEM_EXISTS',
+          payload: {
+            url: src,
+            type: 'image',
+          },
+        },
+        (res) => {
+          if (chrome.runtime.lastError) return;
+          if (isMounted && res?.exists) {
+            setIsSavedInVault(true);
+            if (res.item?.title) setSavedTitle(res.item.title);
+          }
+        }
+      );
+    } catch {}
+
+    const handleRuntimeMsg = (msg: any) => {
+      if (msg?.type === 'VAULT_ITEM_SAVED') {
+        const item = msg.payload;
+        if (item?.type === 'image') {
+          setIsSavedInVault(true);
+        }
+      }
+    };
+
+    chrome.runtime.onMessage.addListener(handleRuntimeMsg);
+    return () => {
+      isMounted = false;
+      chrome.runtime.onMessage.removeListener(handleRuntimeMsg);
+    };
+  }, [currentSrc]);
+
   const captureThumbnail = (): string | undefined => {
     try {
       if (image.naturalWidth > 0 && image.naturalHeight > 0) {
@@ -147,6 +190,17 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
 
     const src = currentSrc || getSource();
     if (!src) return;
+
+    // Duplicate prevention: If already saved, ask for confirmation before saving again
+    if (taskState?.status === 'completed' || isSavedInVault) {
+      const nameToDisplay = taskState?.title || savedTitle || generateFriendlyImageName(src, 1);
+      const confirmAgain = window.confirm(
+        `"${nameToDisplay}" is already saved in your Private Vault.\n\nDo you want to save it again?`
+      );
+      if (!confirmAgain) {
+        return;
+      }
+    }
 
     const ext = format.toLowerCase() || 'jpg';
     const filename = taskState?.filename || generateImageFilename(src, ext, 1);
@@ -202,7 +256,7 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
       <button
         type="button"
         className={`vd-button ${
-          status === 'completed'
+          status === 'completed' || (status === 'idle' && isSavedInVault)
             ? 'vd-status-success'
             : status === 'error'
             ? 'vd-status-error'
@@ -212,12 +266,12 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
         title={
           status === 'error'
             ? taskState?.errorMessage || 'Click to retry saving'
-            : status === 'completed'
-            ? 'Photo saved to Vault! View in Side Panel or extension popup.'
+            : status === 'completed' || isSavedInVault
+            ? 'Already saved in Vault! Click to save again.'
             : 'Save Photo to Vault (Hidden from PC)'
         }
       >
-        {status === 'idle' && (
+        {status === 'idle' && !isSavedInVault && (
           <>
             {/* Save / Bookmark Icon */}
             <svg
@@ -266,7 +320,7 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
           </>
         )}
 
-        {status === 'completed' && (
+        {(status === 'completed' || (status === 'idle' && isSavedInVault)) && (
           <>
             {/* Checkmark */}
             <svg
@@ -281,7 +335,9 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
             >
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span>Saved to Vault!</span>
+            <span>Saved in Vault!</span>
+            <span className="vd-badge-format">{displayFormat}</span>
+            {resolution && <span className="vd-badge-resolution">{resolution}</span>}
           </>
         )}
 

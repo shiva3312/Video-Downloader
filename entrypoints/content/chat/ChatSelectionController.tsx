@@ -118,6 +118,7 @@ export class ChatSelectionManager {
   private selectedMessages: ChatMessageItem[] = [];
   private toastMessage: string | null = null;
   private toastTimeout: any = null;
+  private lastSavedTranscript: string = '';
 
   private hostElement: HTMLElement | null = null;
   private shadowRoot: ShadowRoot | null = null;
@@ -964,6 +965,18 @@ export class ChatSelectionManager {
   private async handleSaveToVault() {
     if (this.selectedMessages.length === 0) return;
     const count = this.selectedMessages.length;
+    const transcript = formatMessagesAsText(this.selectedMessages);
+
+    // Duplicate prevention: prompt if exact chat transcript was already saved
+    if (this.lastSavedTranscript && this.lastSavedTranscript === transcript) {
+      const confirmAgain = window.confirm(
+        `These ${count} chat messages are already saved in your Private Vault.\n\nDo you want to save them again?`
+      );
+      if (!confirmAgain) {
+        return;
+      }
+    }
+
     this.showToast(`🔒 Capturing & saving ${count} messages to Vault...`);
 
     try {
@@ -984,7 +997,6 @@ export class ChatSelectionManager {
         new Set(this.selectedMessages.map((m) => m.sender).filter(Boolean))
       );
 
-      const transcript = formatMessagesAsText(this.selectedMessages);
       const title = participants.length > 0
         ? `Chat: ${participants.join(' ↔ ')} (${count} msgs)`
         : `Chat Screenshot (${count} msgs)`;
@@ -1011,6 +1023,7 @@ export class ChatSelectionManager {
         },
         (res) => {
           if (res?.success) {
+            this.lastSavedTranscript = transcript;
             this.clearSelection(false);
             this.showToast(`🔒 Saved ${count} messages to Private Vault!`);
           } else if (res?.error === 'NOT_AUTHENTICATED') {

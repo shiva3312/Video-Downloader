@@ -10,7 +10,8 @@ export default defineConfig({
     permissions: [
       'activeTab',
       'sidePanel',
-      'unlimitedStorage'
+      'unlimitedStorage',
+      'storage'
     ],
     host_permissions: [
       '*://*/*',

@@ -983,35 +983,50 @@ class VaultStorage {
   }
 
   // ==========================================
-  // Meta Store Operations (Meta, Session, App)
+  // Chrome Extension Persistent Storage Fallback
+  // Immune to Chrome's "Clear browsing data", cookies, or cache wipes.
   // ==========================================
 
-  public async getMeta<T = any>(key: string): Promise<T | null> {
-    try {
-      const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_META)) return null;
+  private async storageGet<T = any>(key: string): Promise<T | null> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      try {
+        const res = await chrome.storage.local.get(key);
+        return res && res[key] !== undefined ? res[key] : null;
+      } catch (e) {
+        console.warn('[VaultStorage] chrome.storage.local get error:', e);
+      }
+    }
+    return null;
+  }
 
-      return new Promise((resolve) => {
-        try {
-          const tx = db.transaction(STORE_META, 'readonly');
-          const store = tx.objectStore(STORE_META);
-          const req = store.get(key);
-          req.onsuccess = () => resolve(req.result ? req.result.value : null);
-          req.onerror = () => resolve(null);
-        } catch (e) {
-          resolve(null);
-        }
-      });
-    } catch (e) {
-      return null;
+  private async storageSet(key: string, value: any): Promise<void> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      try {
+        await chrome.storage.local.set({ [key]: value });
+      } catch (e) {
+        console.warn('[VaultStorage] chrome.storage.local set error:', e);
+      }
     }
   }
 
-  public async setMeta<T = any>(key: string, value: T): Promise<void> {
+  private async storageRemove(key: string): Promise<void> {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      try {
+        await chrome.storage.local.remove(key);
+      } catch (e) {
+        console.warn('[VaultStorage] chrome.storage.local remove error:', e);
+      }
+    }
+  }
+
+  // ==========================================
+  // Meta Store Operations (Meta, Session, App)
+  // ==========================================
+
+  private async setMetaInIndexedDB<T = any>(key: string, value: T): Promise<void> {
     try {
       const db = await this.getDB();
       if (!db.objectStoreNames.contains(STORE_META)) return;
-
       return new Promise((resolve, reject) => {
         try {
           const tx = db.transaction(STORE_META, 'readwrite');
@@ -1023,109 +1038,77 @@ class VaultStorage {
           reject(e);
         }
       });
-    } catch (e) {
-      console.warn('[VaultStorage] setMeta error:', e);
+    } catch {}
+  }
+
+  public async getMeta<T = any>(key: string): Promise<T | null> {
+    let result: T | null = null;
+    try {
+      const db = await this.getDB();
+      if (db.objectStoreNames.contains(STORE_META)) {
+        result = await new Promise((resolve) => {
+          try {
+            const tx = db.transaction(STORE_META, 'readonly');
+            const store = tx.objectStore(STORE_META);
+            const req = store.get(key);
+            req.onsuccess = () => resolve(req.result ? req.result.value : null);
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    } catch {}
+
+    if (result !== null && result !== undefined) {
+      this.storageSet(`vd_meta_${key}`, result).catch(() => {});
+      return result;
     }
+
+    // Fallback: load from chrome.storage.local which survives browser cookie/site data wipes
+    const fallback = await this.storageGet<T>(`vd_meta_${key}`);
+    if (fallback !== null && fallback !== undefined) {
+      this.setMetaInIndexedDB(key, fallback).catch(() => {});
+      return fallback;
+    }
+
+    return null;
+  }
+
+  public async setMeta<T = any>(key: string, value: T): Promise<void> {
+    await this.setMetaInIndexedDB(key, value);
+    await this.storageSet(`vd_meta_${key}`, value);
   }
 
   public async deleteMeta(key: string): Promise<void> {
     try {
       const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_META)) return;
-
-      return new Promise((resolve, reject) => {
-        try {
-          const tx = db.transaction(STORE_META, 'readwrite');
-          const store = tx.objectStore(STORE_META);
-          const req = store.delete(key);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        } catch (e) {
-          reject(e);
-        }
-      });
-    } catch (e) {
-      console.warn('[VaultStorage] deleteMeta error:', e);
-    }
+      if (db.objectStoreNames.contains(STORE_META)) {
+        await new Promise<void>((resolve, reject) => {
+          try {
+            const tx = db.transaction(STORE_META, 'readwrite');
+            const store = tx.objectStore(STORE_META);
+            const req = store.delete(key);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    } catch {}
+    await this.storageRemove(`vd_meta_${key}`);
   }
 
   // ==========================================
   // Raw User Store Access (Used by authService)
+  // Dual-persisted in IndexedDB + chrome.storage.local
   // ==========================================
 
-  public async getUserRecord(id: string): Promise<any | null> {
-    try {
-      const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_USERS)) return null;
-
-      return new Promise((resolve) => {
-        try {
-          const tx = db.transaction(STORE_USERS, 'readonly');
-          const store = tx.objectStore(STORE_USERS);
-          const req = store.get(id);
-          req.onsuccess = () => resolve(req.result || null);
-          req.onerror = () => resolve(null);
-        } catch (e) {
-          resolve(null);
-        }
-      });
-    } catch (e) {
-      return null;
-    }
-  }
-
-  public async findUserByUsername(username: string): Promise<any | null> {
-    try {
-      const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_USERS)) return null;
-
-      return new Promise((resolve) => {
-        try {
-          const tx = db.transaction(STORE_USERS, 'readonly');
-          const store = tx.objectStore(STORE_USERS);
-          const req = store.getAll();
-          req.onsuccess = () => {
-            const users = req.result || [];
-            const target = username.trim().toLowerCase();
-            const found = users.find((u: any) => u.username?.trim().toLowerCase() === target);
-            resolve(found || null);
-          };
-          req.onerror = () => resolve(null);
-        } catch (e) {
-          resolve(null);
-        }
-      });
-    } catch (e) {
-      return null;
-    }
-  }
-
-  public async getAllUsers(): Promise<any[]> {
-    try {
-      const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_USERS)) return [];
-
-      return new Promise((resolve) => {
-        try {
-          const tx = db.transaction(STORE_USERS, 'readonly');
-          const store = tx.objectStore(STORE_USERS);
-          const req = store.getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => resolve([]);
-        } catch (e) {
-          resolve([]);
-        }
-      });
-    } catch (e) {
-      return [];
-    }
-  }
-
-  public async putUser(user: any): Promise<void> {
+  private async putUserInIndexedDB(user: any): Promise<void> {
     try {
       const db = await this.getDB();
       if (!db.objectStoreNames.contains(STORE_USERS)) return;
-
       return new Promise((resolve, reject) => {
         try {
           const tx = db.transaction(STORE_USERS, 'readwrite');
@@ -1137,30 +1120,150 @@ class VaultStorage {
           reject(e);
         }
       });
+    } catch {}
+  }
+
+  public async getUserRecord(id: string): Promise<any | null> {
+    try {
+      const db = await this.getDB();
+      if (db.objectStoreNames.contains(STORE_USERS)) {
+        const found = await new Promise<any>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_USERS, 'readonly');
+            const store = tx.objectStore(STORE_USERS);
+            const req = store.get(id);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (found) return found;
+      }
+    } catch {}
+
+    // Fallback: check chrome.storage.local backup
+    const backupUsers = (await this.storageGet<any[]>('vd_users_backup')) || [];
+    const fromBackup = backupUsers.find((u) => u.id === id);
+    if (fromBackup) {
+      this.putUserInIndexedDB(fromBackup).catch(() => {});
+      return fromBackup;
+    }
+    return null;
+  }
+
+  public async findUserByUsername(username: string): Promise<any | null> {
+    const target = username.trim().toLowerCase();
+    try {
+      const db = await this.getDB();
+      if (db.objectStoreNames.contains(STORE_USERS)) {
+        const found = await new Promise<any>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_USERS, 'readonly');
+            const store = tx.objectStore(STORE_USERS);
+            const req = store.getAll();
+            req.onsuccess = () => {
+              const users = req.result || [];
+              const u = users.find((x: any) => x.username?.trim().toLowerCase() === target);
+              resolve(u || null);
+            };
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (found) return found;
+      }
+    } catch {}
+
+    // Fallback: check chrome.storage.local backup
+    const backupUsers = (await this.storageGet<any[]>('vd_users_backup')) || [];
+    const fromBackup = backupUsers.find((u) => u.username?.trim().toLowerCase() === target);
+    if (fromBackup) {
+      this.putUserInIndexedDB(fromBackup).catch(() => {});
+      return fromBackup;
+    }
+    return null;
+  }
+
+  public async getAllUsers(): Promise<any[]> {
+    let users: any[] = [];
+    try {
+      const db = await this.getDB();
+      if (db.objectStoreNames.contains(STORE_USERS)) {
+        users = await new Promise<any[]>((resolve) => {
+          try {
+            const tx = db.transaction(STORE_USERS, 'readonly');
+            const store = tx.objectStore(STORE_USERS);
+            const req = store.getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => resolve([]);
+          } catch {
+            resolve([]);
+          }
+        });
+      }
+    } catch {}
+
+    if (users && users.length > 0) {
+      this.storageSet('vd_users_backup', users).catch(() => {});
+      return users;
+    }
+
+    // Fallback: if IndexedDB was cleared by Chrome, load from chrome.storage.local
+    const backupUsers = (await this.storageGet<any[]>('vd_users_backup')) || [];
+    if (backupUsers.length > 0) {
+      for (const u of backupUsers) {
+        this.putUserInIndexedDB(u).catch(() => {});
+      }
+      return backupUsers;
+    }
+
+    return [];
+  }
+
+  public async putUser(user: any): Promise<void> {
+    await this.putUserInIndexedDB(user);
+    try {
+      const users = (await this.storageGet<any[]>('vd_users_backup')) || [];
+      const idx = users.findIndex(
+        (u) => u.id === user.id || u.username?.toLowerCase() === user.username?.toLowerCase()
+      );
+      if (idx >= 0) {
+        users[idx] = user;
+      } else {
+        users.push(user);
+      }
+      await this.storageSet('vd_users_backup', users);
+      await this.storageSet('vd_last_active_username', user.username);
     } catch (e) {
-      console.warn('[VaultStorage] putUser error:', e);
+      console.warn('[VaultStorage] Backup putUser to chrome.storage failed:', e);
     }
   }
 
   public async deleteUser(id: string): Promise<void> {
     try {
       const db = await this.getDB();
-      if (!db.objectStoreNames.contains(STORE_USERS)) return;
+      if (db.objectStoreNames.contains(STORE_USERS)) {
+        await new Promise<void>((resolve, reject) => {
+          try {
+            const tx = db.transaction(STORE_USERS, 'readwrite');
+            const store = tx.objectStore(STORE_USERS);
+            const req = store.delete(id);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    } catch {}
 
-      return new Promise((resolve, reject) => {
-        try {
-          const tx = db.transaction(STORE_USERS, 'readwrite');
-          const store = tx.objectStore(STORE_USERS);
-          const req = store.delete(id);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        } catch (e) {
-          reject(e);
-        }
-      });
-    } catch (e) {
-      console.warn('[VaultStorage] deleteUser error:', e);
-    }
+    try {
+      const backupUsers = (await this.storageGet<any[]>('vd_users_backup')) || [];
+      const filtered = backupUsers.filter((u) => u.id !== id);
+      await this.storageSet('vd_users_backup', filtered);
+    } catch {}
   }
 }
 

@@ -38,6 +38,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setExistingUsers(users);
       if (users.length > 0) {
         setUsername(users[0].username);
+      } else if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        const stored = await chrome.storage.local.get('vd_last_active_username');
+        if (stored?.vd_last_active_username) {
+          setUsername(stored.vd_last_active_username);
+        }
       }
     } catch (err) {
       console.error('Failed to load users:', err);

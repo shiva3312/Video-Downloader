@@ -41,6 +41,14 @@ export const SidePanelRegister: React.FC<SidePanelRegisterProps> = ({
     try {
       const users = await authService.listUsers();
       setExistingUsers(users);
+      if (users.length > 0 && mode === 'login' && !username) {
+        setUsername(users[0].username);
+      } else if (typeof chrome !== 'undefined' && chrome.storage?.local && !username) {
+        const stored = await chrome.storage.local.get('vd_last_active_username');
+        if (stored?.vd_last_active_username) {
+          setUsername(stored.vd_last_active_username);
+        }
+      }
     } catch (err) {
       console.error('Failed to load users:', err);
     }

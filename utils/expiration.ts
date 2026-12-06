@@ -1,15 +1,17 @@
 /**
- * Hard global application expiration configuration.
- * Date format: 5/12/2026 (December 5, 2026 at 23:59:59 UTC).
- * After this date, the extension ceases all capture, download, and execution.
+ * Global application expiration configuration.
+ * Currently disabled so the application remains accessible without a date cutoff.
  */
-export const APP_EXPIRATION_DATE_STR = 'December 5, 2026';
-export const APP_EXPIRATION_TIMESTAMP = Date.UTC(2026, 11, 5, 23, 59, 59);
+export const APP_EXPIRATION_ENABLED = false;
+export const APP_EXPIRATION_DATE_STR = 'None';
+export const APP_EXPIRATION_TIMESTAMP = Number.MAX_SAFE_INTEGER;
 
 /**
  * Checks whether the application has passed its expiration cutoff.
+ * Always returns false while expiration enforcement is disabled.
  */
 export function isAppExpired(): boolean {
+  if (!APP_EXPIRATION_ENABLED) return false;
   return Date.now() > APP_EXPIRATION_TIMESTAMP;
 }
 
@@ -21,6 +23,14 @@ export function getAppExpirationDetails(): {
   expiryDateStr: string;
   daysRemaining: number;
 } {
+  if (!APP_EXPIRATION_ENABLED) {
+    return {
+      isExpired: false,
+      expiryDateStr: APP_EXPIRATION_DATE_STR,
+      daysRemaining: Number.MAX_SAFE_INTEGER,
+    };
+  }
+
   const now = Date.now();
   const isExpired = now > APP_EXPIRATION_TIMESTAMP;
   const daysRemaining = isExpired

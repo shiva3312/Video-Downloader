@@ -325,4 +325,118 @@ const clearedStats = computeTabStats(testItems, []);
 assert.deepStrictEqual(clearedStats, globalStats, 'Cleared filter must match global stats');
 console.log('✔ Passed: Clearing filter restores global counts beside all icons');
 
+// Suite 6: Unified Filename Format for Videos, Images, Texts, and Screenshots
+console.log('\n--- Suite 6: Unified Filename Format for Video & Image & Text ---');
+
+function formatVaultItemDisplayTitle(item) {
+  const itemType = item.type || 'video';
+  let defaultExt =
+    itemType === 'text'
+      ? 'txt'
+      : itemType === 'image' || itemType === 'chat_screenshot'
+      ? 'jpg'
+      : 'mp4';
+  if (itemType === 'chat_screenshot') defaultExt = 'png';
+  if (itemType === 'video' && (item.format === 'WEBM' || item.format === 'MKV')) {
+    defaultExt = item.format.toLowerCase();
+  } else if (itemType === 'image' && (item.format === 'PNG' || item.format === 'WEBP')) {
+    defaultExt = item.format.toLowerCase();
+  }
+
+  const rawExt = (item.format || defaultExt).toLowerCase();
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt === 'txt' || itemType === 'text' ? 'txt' : rawExt;
+
+  const itemDate = item.createdAt ? new Date(item.createdAt) : new Date();
+  const dateStr = getFormattedDateString(itemDate);
+
+  let rawUsername = item.targetUserName;
+  if (!rawUsername || rawUsername === 'Unknown') {
+    if (item.chatMeta?.participants && Array.isArray(item.chatMeta.participants) && item.chatMeta.participants.length > 0) {
+      const p = item.chatMeta.participants.find((name) => name && name !== 'Unknown' && name !== 'Me');
+      if (p) rawUsername = p;
+    }
+  }
+
+  if (rawUsername && rawUsername.trim() && rawUsername.toLowerCase() !== 'unknown') {
+    const cleanUser = sanitizeUsernameForFilename(rawUsername);
+    if (cleanUser) {
+      return `${cleanUser}-${dateStr}.${ext}`;
+    }
+  }
+
+  const currentTitle = (item.title || '').trim();
+  const standardPattern = /^[a-zA-Z0-9_]+-\d{4}-\d{2}-\d{2}\.[a-zA-Z0-9]+$/i;
+
+  if (
+    currentTitle &&
+    standardPattern.test(currentTitle) &&
+    !currentTitle.includes('(') &&
+    !currentTitle.startsWith('blob:') &&
+    !currentTitle.includes('://')
+  ) {
+    if (itemType === 'text' && currentTitle.toLowerCase().endsWith('.mp4')) {
+      return currentTitle.replace(/\.mp4$/i, '.txt');
+    }
+    return currentTitle;
+  }
+
+  return generateUserMediaFilename(undefined, itemType, ext, 1, itemDate);
+}
+
+// 1. Video with username
+const vNamed = formatVaultItemDisplayTitle({
+  type: 'video',
+  targetUserName: 'Sarah Miller',
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(vNamed, 'Sarah_Miller-2026-11-21.mp4', 'Video with username must format as <username>-<date>.mp4');
+console.log('✔ Passed: Video with username matches Sarah_Miller-2026-11-21.mp4');
+
+// 2. Image with username
+const imgNamed = formatVaultItemDisplayTitle({
+  type: 'image',
+  targetUserName: 'Sarah Miller',
+  format: 'JPG',
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(imgNamed, 'Sarah_Miller-2026-11-21.jpg', 'Image with username must format as <username>-<date>.jpg');
+console.log('✔ Passed: Image with username matches Sarah_Miller-2026-11-21.jpg');
+
+// 3. Text with username
+const textNamed = formatVaultItemDisplayTitle({
+  type: 'text',
+  targetUserName: 'Sarah Miller',
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(textNamed, 'Sarah_Miller-2026-11-21.txt', 'Text with username must format as <username>-<date>.txt');
+console.log('✔ Passed: Text with username matches Sarah_Miller-2026-11-21.txt');
+
+// 4. Video without username (replaces legacy "Video 1 (Nov 21, 1:15 PM)")
+const vGeneric = formatVaultItemDisplayTitle({
+  type: 'video',
+  title: 'Video 1 (Nov 21, 1:15 PM)',
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(vGeneric, 'Video_1-2026-11-21.mp4', 'Generic video must format as Video_1-<date>.mp4');
+console.log('✔ Passed: Generic video title normalized to Video_1-2026-11-21.mp4');
+
+// 5. Image without username (replaces legacy "Snapchat Photo (Nov 21, 1:15 PM)")
+const imgGeneric = formatVaultItemDisplayTitle({
+  type: 'image',
+  title: 'Snapchat Photo (Nov 21, 1:15 PM)',
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(imgGeneric, 'Photo_1-2026-11-21.jpg', 'Generic image must format as Photo_1-<date>.jpg');
+console.log('✔ Passed: Generic photo title normalized to Photo_1-2026-11-21.jpg');
+
+// 6. Telegram document video with participant in chatMeta
+const tgVideo = formatVaultItemDisplayTitle({
+  type: 'video',
+  title: 'telegram_document_5516.mp4',
+  chatMeta: { participants: ['Alex Smith', 'Me'] },
+  createdAt: testDate.getTime(),
+});
+assert.strictEqual(tgVideo, 'Alex_Smith-2026-11-21.mp4', 'Telegram video with chatMeta participant must format with username');
+console.log('✔ Passed: Telegram video with participant normalized to Alex_Smith-2026-11-21.mp4');
+
 console.log('\nAll tests passed successfully!');

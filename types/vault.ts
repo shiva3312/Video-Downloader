@@ -26,6 +26,9 @@ export interface VaultItem {
   originalMimeType?: string;        // MIME type before encryption (e.g. video/mp4, image/png, text/plain)
   encryptedThumb?: string;          // Ciphertext of thumbnail
   encryptedMeta?: string;           // Ciphertext of sensitive metadata / chat transcripts
+  encryptedTitle?: string;          // Ciphertext of title
+  encryptedSourceUrl?: string;      // Ciphertext of original URL
+  sourceUrlHash?: string;           // Deterministic SHA-256 hash of sourceUrl for fast duplicate checks
 
   // Media Specific Metadata
   videoMeta?: {

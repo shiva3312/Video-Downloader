@@ -164,41 +164,93 @@ export function generateUserMediaFilename(
 }
 
 /**
- * Generates a clean, friendly name for a video (e.g. "Video 1 (Nov 8, 12:15 AM)" or "Telegram Video 5516")
- * Never returns raw "blob:..." or long URLs!
+ * Normalizes and formats a vault item's title into the standard unified format:
+ * <username>-<date>.<extension> (e.g. Sarah_Miller-2026-11-21.mp4, Sarah_Miller-2026-11-21.jpg, Sarah_Miller-2026-11-21.txt)
+ * Or fallback: <prefix>-<date>.<extension> (e.g. Video_1-2026-11-21.mp4, Photo_1-2026-11-21.jpg, Note_1-2026-11-21.txt)
  */
-export function generateFriendlyVideoName(url: string, index: number = 1): string {
-  const tgDocMatch = url.match(/document(\d+)/i);
-  if (tgDocMatch) {
-    const docId = tgDocMatch[1];
-    return `Telegram Video ${docId.length > 6 ? docId.slice(-4) : docId}`;
+export function formatVaultItemDisplayTitle(item: {
+  title?: string;
+  type?: string;
+  format?: string;
+  targetUserName?: string;
+  createdAt?: number;
+  chatMeta?: { participants?: string[] };
+}): string {
+  const itemType = (item.type || 'video') as 'video' | 'image' | 'text' | 'chat_screenshot';
+  let defaultExt =
+    itemType === 'text'
+      ? 'txt'
+      : itemType === 'image' || itemType === 'chat_screenshot'
+      ? 'jpg'
+      : 'mp4';
+  if (itemType === 'chat_screenshot') defaultExt = 'png';
+  if (itemType === 'video' && (item.format === 'WEBM' || item.format === 'MKV')) {
+    defaultExt = item.format.toLowerCase();
+  } else if (itemType === 'image' && (item.format === 'PNG' || item.format === 'WEBP')) {
+    defaultExt = item.format.toLowerCase();
   }
 
-  const { displayTimestamp } = getFormattedDateTime();
-  return `Video ${index} (${displayTimestamp})`;
+  const rawExt = (item.format || defaultExt).toLowerCase();
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt === 'txt' || itemType === 'text' ? 'txt' : rawExt;
+
+  const itemDate = item.createdAt ? new Date(item.createdAt) : new Date();
+  const dateStr = getFormattedDateString(itemDate);
+
+  // 1. Resolve username: targetUserName or first non-self participant
+  let rawUsername = item.targetUserName;
+  if (!rawUsername || rawUsername === 'Unknown') {
+    if (item.chatMeta?.participants && Array.isArray(item.chatMeta.participants) && item.chatMeta.participants.length > 0) {
+      const p = item.chatMeta.participants.find((name) => name && name !== 'Unknown' && name !== 'Me');
+      if (p) rawUsername = p;
+    }
+  }
+
+  // 2. If a valid username is found, guarantee <username>-<date>.<ext>
+  if (rawUsername && rawUsername.trim() && rawUsername.toLowerCase() !== 'unknown') {
+    const cleanUser = sanitizeUsernameForFilename(rawUsername);
+    if (cleanUser) {
+      return `${cleanUser}-${dateStr}.${ext}`;
+    }
+  }
+
+  // 3. If no username, check if current title is already standard: <prefix_or_name>-<YYYY-MM-DD>.<ext>
+  const currentTitle = (item.title || '').trim();
+  const standardPattern = /^[a-zA-Z0-9_]+-\d{4}-\d{2}-\d{2}\.[a-zA-Z0-9]+$/i;
+
+  if (
+    currentTitle &&
+    standardPattern.test(currentTitle) &&
+    !currentTitle.includes('(') &&
+    !currentTitle.startsWith('blob:') &&
+    !currentTitle.includes('://')
+  ) {
+    if (itemType === 'text' && currentTitle.toLowerCase().endsWith('.mp4')) {
+      return currentTitle.replace(/\.mp4$/i, '.txt');
+    }
+    return currentTitle;
+  }
+
+  // 4. Fallback to unified format: <prefix>-<date>.<ext> (e.g. Video_1-2026-11-21.mp4, Photo_1-2026-11-21.jpg)
+  return generateUserMediaFilename(undefined, itemType, ext, 1, itemDate);
 }
 
 /**
- * Generates a clean, friendly name for an image/photo (e.g. "Snapchat Photo (Nov 8, 12:15 AM)")
+ * Generates a clean, friendly name for a video matching <username>-<date>.mp4 or Video_1-<date>.mp4
  */
-export function generateFriendlyImageName(url: string, index: number = 1): string {
-  if (url.includes('snapchat.com')) {
-    const { displayTimestamp } = getFormattedDateTime();
-    return `Snapchat Photo (${displayTimestamp})`;
-  }
-  const tgDocMatch = url.match(/document(\d+)/i);
-  if (tgDocMatch) {
-    const docId = tgDocMatch[1];
-    return `Telegram Photo ${docId.length > 6 ? docId.slice(-4) : docId}`;
-  }
-
-  const { displayTimestamp } = getFormattedDateTime();
-  return `Photo ${index} (${displayTimestamp})`;
+export function generateFriendlyVideoName(url: string, index: number = 1, username?: string): string {
+  return generateUserMediaFilename(username, 'video', 'mp4', index);
 }
 
 /**
- * Extracts a sensible, clean filename for saving to disk.
- * Uses formatted dates and indices instead of raw blob URLs or unix milliseconds!
+ * Generates a clean, friendly name for an image matching <username>-<date>.jpg or Photo_1-<date>.jpg
+ */
+export function generateFriendlyImageName(url: string, index: number = 1, username?: string): string {
+  return generateUserMediaFilename(username, 'image', 'jpg', index);
+}
+
+/**
+ * Extracts a sensible, clean filename for saving videos to disk.
+ * Always formats as <username>-<date>.mp4 or Video_1-<date>.mp4.
  */
 export function generateVideoFilename(
   url: string,
@@ -206,45 +258,12 @@ export function generateVideoFilename(
   index: number = 1,
   username?: string
 ): string {
-  if (username && username.trim() && username.toLowerCase() !== 'unknown') {
-    return generateUserMediaFilename(username, 'video', extension, index);
-  }
-
-  const ext = extension.replace(/^\./, '').toLowerCase();
-
-  try {
-    // 1. Telegram progressive URLs
-    const tgDocMatch = url.match(/document(\d+)/i);
-    if (tgDocMatch) {
-      return `telegram_document_${tgDocMatch[1]}.${ext}`;
-    }
-
-    // 2. Natural filename from clean web URLs (excluding blobs)
-    if (!url.startsWith('blob:') && !url.includes('progressive')) {
-      const urlObj = new URL(url);
-      const pathname = urlObj.pathname;
-      const filenameFromPath = pathname.substring(pathname.lastIndexOf('/') + 1);
-      if (
-        filenameFromPath &&
-        filenameFromPath.includes('.') &&
-        filenameFromPath.length < 50 &&
-        !filenameFromPath.startsWith('blob')
-      ) {
-        return filenameFromPath.replace(/[^a-zA-Z0-9._-]/g, '_');
-      }
-    }
-
-    // 3. Formatted timestamp fallback (e.g. Video_1_2026-11-08_00-15-30.mp4)
-    const { fileTimestamp } = getFormattedDateTime();
-    return `Video_${index}_${fileTimestamp}.${ext}`;
-  } catch {
-    const { fileTimestamp } = getFormattedDateTime();
-    return `Video_${index}_${fileTimestamp}.${ext}`;
-  }
+  return generateUserMediaFilename(username, 'video', extension, index);
 }
 
 /**
  * Generates a clean filename for saving images/photos to disk.
+ * Always formats as <username>-<date>.jpg or Photo_1-<date>.jpg.
  */
 export function generateImageFilename(
   url: string,
@@ -252,44 +271,7 @@ export function generateImageFilename(
   index: number = 1,
   username?: string
 ): string {
-  if (username && username.trim() && username.toLowerCase() !== 'unknown') {
-    return generateUserMediaFilename(username, 'image', extension, index);
-  }
-
-  let ext = extension.replace(/^\./, '').toLowerCase() || 'jpg';
-  if (ext === 'jpeg') ext = 'jpg';
-
-  try {
-    if (url.includes('snapchat.com')) {
-      const { fileTimestamp } = getFormattedDateTime();
-      return `Snapchat_Photo_${fileTimestamp}.${ext}`;
-    }
-
-    const tgDocMatch = url.match(/document(\d+)/i);
-    if (tgDocMatch) {
-      return `telegram_photo_${tgDocMatch[1]}.${ext}`;
-    }
-
-    if (!url.startsWith('blob:') && !url.startsWith('data:')) {
-      const urlObj = new URL(url);
-      const pathname = urlObj.pathname;
-      const filenameFromPath = pathname.substring(pathname.lastIndexOf('/') + 1);
-      if (
-        filenameFromPath &&
-        filenameFromPath.includes('.') &&
-        filenameFromPath.length < 50 &&
-        !filenameFromPath.startsWith('blob')
-      ) {
-        return filenameFromPath.replace(/[^a-zA-Z0-9._-]/g, '_');
-      }
-    }
-
-    const { fileTimestamp } = getFormattedDateTime();
-    return `Photo_${index}_${fileTimestamp}.${ext}`;
-  } catch {
-    const { fileTimestamp } = getFormattedDateTime();
-    return `Photo_${index}_${fileTimestamp}.${ext}`;
-  }
+  return generateUserMediaFilename(username, 'image', extension, index);
 }
 
 /**
@@ -742,12 +724,15 @@ export function downloadImage(
         if (isBlobLike) {
           const blob = rawBlob as Blob;
           if (blob.size === 0) {
-            reject(new Error('Video is 0 KB'));
+            reject(new Error('Image is 0 KB'));
             return;
           }
+
+          const filenameToUse = event.data.filename || filename;
+
           sendMediaBlobToVault(blob, {
             type: 'image',
-            title: event.data.filename || filename,
+            title: filenameToUse,
             sourceUrl: url,
             format: event.data.format || 'JPG',
             sizeBytes: blob.size,

@@ -863,8 +863,14 @@ export default defineContentScript({
               targetUserId: targetUserId || undefined,
               targetUserName: targetUserName || undefined,
             })
-              .then(() => sendResponse({ success: true }))
-              .catch((err) => sendResponse({ success: false, error: err.message }));
+              .then(() => {
+                downloadStore.setCompleted(url);
+                sendResponse({ success: true });
+              })
+              .catch((err) => {
+                downloadStore.setError(url, err.message);
+                sendResponse({ success: false, error: err.message });
+              });
           }
         })();
         return true;

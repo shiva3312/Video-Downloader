@@ -218,11 +218,7 @@ export const ImageDownloadOverlay: React.FC<ImageDownloadOverlayProps> = ({ imag
     }
 
     const ext = format.toLowerCase() || 'jpg';
-    const filename =
-      taskState?.filename ||
-      (targetUserName
-        ? generateUserMediaFilename(targetUserName, 'image', ext)
-        : generateImageFilename(src, ext, 1));
+    const filename = generateUserMediaFilename(targetUserName, 'image', ext);
     const friendlyTitle = filename;
     const thumb = captureThumbnail();
 

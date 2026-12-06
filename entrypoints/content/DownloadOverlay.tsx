@@ -246,11 +246,7 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
 
     // Use proper extension based on probed format (MKV for matroska to preserve Opus audio!)
     const ext = (taskState?.format || format).toLowerCase();
-    const filename =
-      taskState?.filename ||
-      (targetUserName
-        ? generateUserMediaFilename(targetUserName, 'video', ext)
-        : generateVideoFilename(src, ext, 1));
+    const filename = generateUserMediaFilename(targetUserName, 'video', ext);
     const friendlyTitle = filename;
     const thumb = captureThumbnail();
 
@@ -273,6 +269,7 @@ export const DownloadOverlay: React.FC<DownloadOverlayProps> = ({ video }) => {
         targetUserId: targetUserId || undefined,
         targetUserName: targetUserName || undefined,
       });
+      downloadStore.setCompleted(src);
     } catch (err: any) {
       if (err?.message !== 'Download cancelled') {
         console.error('[VideoDownloader] Download trigger error:', err);

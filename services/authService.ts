@@ -157,7 +157,13 @@ class AuthService {
       return null;
     }
 
-    const isPro = !!user.isPro && (!user.licenseExpiresAt || Date.now() <= user.licenseExpiresAt);
+    const isGlobalPro = await licenseService.isPro();
+    const isPro = isGlobalPro || (!!user.isPro && (!user.licenseExpiresAt || Date.now() <= user.licenseExpiresAt));
+
+    if (isGlobalPro && !user.isPro) {
+      user.isPro = true;
+      await vaultStorage.putUser(user);
+    }
 
     const updatedSession: ActiveSession = {
       ...session,

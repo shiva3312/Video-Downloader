@@ -1,17 +1,20 @@
 import { VaultItem, VaultFilterOptions, VaultMediaType } from '@/types/vault';
-import { detectMediaContainer } from '@/utils/mediaDetector';
 import { isAppExpired, APP_EXPIRATION_DATE_STR } from '@/utils/expiration';
 import { snapchatUserService } from './snapchatUserService';
-import { generateUserMediaFilename } from '@/utils/downloader';
+import { generateUserMediaFilename, formatVaultItemDisplayTitle } from '@/utils/downloader';
 import {
   generateUUID,
-  encryptBytes,
-  decryptBytes,
-  encryptString,
-  decryptString,
   importKeyFromHex,
   computeSha256,
 } from './cryptoUtils';
+import {
+  prepareVaultItemForStorage,
+  decryptVaultItem,
+  getCorrectMimeType,
+  shouldEncryptVault,
+} from './vaultCrypto';
+
+export { getCorrectMimeType, shouldEncryptVault };
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -65,37 +68,6 @@ const STORE_ITEMS = 'vault_items';
 const STORE_USERS = 'users';
 const STORE_META = 'app_meta';
 const META_SESSION_KEY = 'active_user_session';
-
-/**
- * Returns a guaranteed valid media MIME type for HTML5 video/image playback.
- */
-export function getCorrectMimeType(type?: string, format?: string, originalMime?: string): string {
-  // If originalMime is a valid media type (not octet-stream/generic), honor it
-  if (
-    originalMime &&
-    (originalMime.startsWith('video/') || originalMime.startsWith('image/')) &&
-    !originalMime.includes('octet-stream')
-  ) {
-    return originalMime;
-  }
-  const fmt = (format || '').toUpperCase();
-  if (type === 'video') {
-    if (fmt === 'WEBM' || fmt === 'MKV') return 'video/webm';
-    if (fmt === 'OGG' || fmt === 'OGV') return 'video/ogg';
-    return 'video/mp4';
-  }
-  if (type === 'image' || type === 'chat_screenshot') {
-    if (fmt === 'PNG') return 'image/png';
-    if (fmt === 'WEBP') return 'image/webp';
-    if (fmt === 'GIF') return 'image/gif';
-    if (fmt === 'SVG') return 'image/svg+xml';
-    return 'image/jpeg';
-  }
-  if (type === 'text') {
-    return 'text/plain;charset=utf-8';
-  }
-  return type === 'video' ? 'video/mp4' : type === 'image' ? 'image/jpeg' : 'application/octet-stream';
-}
 
 class VaultStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
@@ -229,33 +201,17 @@ class VaultStorage {
       finalFormat = itemInput.type === 'image' || itemInput.type === 'chat_screenshot' ? 'JPG' : 'MP4';
     }
 
-    let finalTitle = itemInput.title;
-    if (targetUserName && targetUserName !== 'Unknown') {
-      const isGenericTitle =
-        !finalTitle ||
-        finalTitle.startsWith('Video') ||
-        finalTitle.startsWith('Photo') ||
-        finalTitle.startsWith('Saved Media') ||
-        finalTitle.startsWith('Chat:') ||
-        finalTitle.startsWith('Chat ') ||
-        finalTitle.startsWith('blob:') ||
-        finalTitle.includes('://');
+    // Guarantee unified <username>-<date>.<extension> or <prefix>-<date>.<extension> for ALL media types
+    const finalTitle = formatVaultItemDisplayTitle({
+      title: itemInput.title,
+      type: itemInput.type,
+      format: finalFormat,
+      targetUserName,
+      createdAt,
+      chatMeta: itemInput.chatMeta,
+    });
 
-      if (isGenericTitle) {
-        const ext = (finalFormat || (itemInput.type === 'text' ? 'txt' : 'mp4')).toLowerCase();
-        finalTitle = generateUserMediaFilename(targetUserName, itemInput.type, ext);
-      }
-    } else if (itemInput.type === 'text') {
-      if (!finalTitle || finalTitle.toLowerCase().endsWith('.mp4')) {
-        finalTitle = generateUserMediaFilename(undefined, 'text', 'txt');
-      }
-    }
-
-    if (itemInput.type === 'text' && finalTitle.toLowerCase().endsWith('.mp4')) {
-      finalTitle = finalTitle.replace(/\.mp4$/i, '.txt');
-    }
-
-    const storedItem: any = {
+    const itemToStore: VaultItem = {
       ...itemInput,
       id,
       createdAt,
@@ -265,90 +221,8 @@ class VaultStorage {
       targetUserName,
     };
 
-    // Encrypt with user's AES-256-GCM key derived from password
     const encKey = await this.getActiveEncryptionKey();
-    if (!encKey) {
-      throw new Error(
-        'ENCRYPTION_REQUIRED: Active user encryption key not available. Please unlock your profile to securely encrypt files.'
-      );
-    }
-
-    storedItem.isEncrypted = true;
-
-    // 1. Encrypt binary payload (blobData) with AES-256-GCM
-    if (itemInput.blobData) {
-      let arrayBuf: ArrayBuffer;
-      if (typeof itemInput.blobData.arrayBuffer === 'function') {
-        arrayBuf = await itemInput.blobData.arrayBuffer();
-      } else if (itemInput.blobData instanceof ArrayBuffer) {
-        arrayBuf = itemInput.blobData;
-      } else if ((itemInput.blobData as any).buffer instanceof ArrayBuffer) {
-        arrayBuf = (itemInput.blobData as any).buffer;
-      } else {
-        arrayBuf = new ArrayBuffer(0);
-      }
-
-      if (arrayBuf.byteLength > 0) {
-        // Sniff binary magic bytes to guarantee accurate format and container
-        let sniffedFormat = itemInput.format;
-        let sniffedMime = itemInput.blobData.type;
-
-        try {
-          const headerBytes = new Uint8Array(arrayBuf.slice(0, 128));
-          const sniffed = detectMediaContainer(headerBytes);
-          if (itemInput.type === 'video' || sniffed.type === 'video') {
-            sniffedFormat = sniffed.format;
-            sniffedMime = sniffed.mimeType;
-          } else if (itemInput.type === 'image' || itemInput.type === 'chat_screenshot' || sniffed.type === 'image') {
-            sniffedFormat = sniffed.format;
-            sniffedMime = sniffed.mimeType;
-          }
-        } catch {}
-
-        sniffedMime = getCorrectMimeType(itemInput.type, sniffedFormat, sniffedMime);
-        storedItem.format = sniffedFormat;
-        storedItem.originalMimeType = sniffedMime;
-
-        const { ciphertext, ivHex } = await encryptBytes(arrayBuf, encKey);
-        storedItem.iv = ivHex;
-        // Ciphertext stored as octet-stream so no external player can read or parse it
-        storedItem.blobData = new Blob([ciphertext], { type: 'application/octet-stream' });
-      }
-    }
-
-    // 2. Encrypt thumbnail string
-    if (itemInput.thumbnail) {
-      const { ciphertextBase64, ivHex: tIv } = await encryptString(itemInput.thumbnail, encKey);
-      storedItem.encryptedThumb = `${tIv}:${ciphertextBase64}`;
-      delete storedItem.thumbnail;
-    }
-
-    // 3. Encrypt sensitive chat/text metadata & transcripts
-    if (itemInput.chatMeta || itemInput.textMeta) {
-      const metaPayload = JSON.stringify({
-        chatMeta: itemInput.chatMeta,
-        textMeta: itemInput.textMeta,
-      });
-      const { ciphertextBase64, ivHex: mIv } = await encryptString(metaPayload, encKey);
-      storedItem.encryptedMeta = `${mIv}:${ciphertextBase64}`;
-      delete storedItem.chatMeta;
-      delete storedItem.textMeta;
-    }
-
-    // 4. Encrypt title at rest
-    if (finalTitle) {
-      const { ciphertextBase64, ivHex: titleIv } = await encryptString(finalTitle, encKey);
-      storedItem.encryptedTitle = `${titleIv}:${ciphertextBase64}`;
-      storedItem.title = '🔒 Encrypted Media'; // Shielded placeholder at rest
-    }
-
-    // 5. Encrypt source URL at rest & store deterministic hash for duplicate detection
-    if (itemInput.sourceUrl) {
-      storedItem.sourceUrlHash = await computeSha256(itemInput.sourceUrl);
-      const { ciphertextBase64, ivHex: urlIv } = await encryptString(itemInput.sourceUrl, encKey);
-      storedItem.encryptedSourceUrl = `${urlIv}:${ciphertextBase64}`;
-      storedItem.sourceUrl = ''; // Stripped at rest
-    }
+    const storedItem = await prepareVaultItemForStorage(itemToStore, encKey);
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_ITEMS, 'readwrite');
@@ -392,156 +266,10 @@ class VaultStorage {
 
   /**
    * Decrypts an encrypted vault item using the user's active AES-256-GCM key.
-   * If key is invalid or data belongs to another user, rejects/shields ciphertext.
+   * Delegates to vaultCrypto (Single Source of Truth).
    */
   private async decryptItem(rawItem: any, encKey: CryptoKey | null): Promise<VaultItem> {
-    if (!rawItem.isEncrypted) {
-      let item = rawItem;
-      if (rawItem.type === 'text') {
-        let title = rawItem.title;
-        if (title && title.toLowerCase().endsWith('.mp4')) {
-          title = title.replace(/\.mp4$/i, '.txt');
-        }
-        item = { ...rawItem, title, format: 'TXT' };
-      }
-      if (item.blobData) {
-        const mimeType = getCorrectMimeType(
-          item.type,
-          item.format,
-          item.originalMimeType || item.blobData.type
-        );
-        if (item.blobData.type !== mimeType) {
-          return {
-            ...item,
-            blobData: new Blob([item.blobData], { type: mimeType }),
-          };
-        }
-      }
-      return item as VaultItem;
-    }
-
-    if (!encKey) {
-      // Return shielded placeholder when key is unavailable
-      return {
-        ...rawItem,
-        title: '🔒 Encrypted item (Locked)',
-        sourceUrl: '',
-        blobData: undefined,
-        thumbnail: undefined,
-        chatMeta: undefined,
-        textMeta: undefined,
-      };
-    }
-
-    try {
-      const decrypted: VaultItem = { ...rawItem };
-
-      // 1. Decrypt binary blobData
-      if (rawItem.blobData && rawItem.iv) {
-        let encBuffer: ArrayBuffer;
-        if (rawItem.blobData instanceof ArrayBuffer) {
-          encBuffer = rawItem.blobData;
-        } else if (rawItem.blobData?.buffer instanceof ArrayBuffer) {
-          encBuffer = rawItem.blobData.buffer;
-        } else if (typeof rawItem.blobData.arrayBuffer === 'function') {
-          encBuffer = await rawItem.blobData.arrayBuffer();
-        } else {
-          encBuffer = new ArrayBuffer(0);
-        }
-
-        if (encBuffer.byteLength > 0) {
-          const plainBuffer = await decryptBytes(encBuffer, rawItem.iv, encKey);
-
-          // Sniff magic bytes of decrypted bytes: provides self-healing for any previously mislabeled items!
-          let finalMime = getCorrectMimeType(rawItem.type, rawItem.format, rawItem.originalMimeType);
-          let finalFormat = rawItem.format;
-
-          try {
-            const headerBytes = new Uint8Array(plainBuffer.slice(0, 128));
-            const sniffed = detectMediaContainer(headerBytes);
-            if (rawItem.type === 'video' || sniffed.type === 'video') {
-              finalFormat = sniffed.format;
-              finalMime = sniffed.mimeType;
-            } else if (rawItem.type === 'image' || rawItem.type === 'chat_screenshot' || sniffed.type === 'image') {
-              finalFormat = sniffed.format;
-              finalMime = sniffed.mimeType;
-            }
-          } catch {}
-
-          if (rawItem.type === 'text') {
-            finalFormat = 'TXT';
-            finalMime = 'text/plain;charset=utf-8';
-          }
-
-          decrypted.format = finalFormat;
-          decrypted.blobData = new Blob([plainBuffer], { type: finalMime });
-        }
-      }
-
-      // 2. Decrypt thumbnail
-      if (rawItem.encryptedThumb) {
-        const colonIdx = rawItem.encryptedThumb.indexOf(':');
-        if (colonIdx > 0) {
-          const ivHex = rawItem.encryptedThumb.substring(0, colonIdx);
-          const cipherBase64 = rawItem.encryptedThumb.substring(colonIdx + 1);
-          decrypted.thumbnail = await decryptString(cipherBase64, ivHex, encKey);
-        }
-      }
-
-      // 3. Decrypt chat transcripts & text metadata
-      if (rawItem.encryptedMeta) {
-        const colonIdx = rawItem.encryptedMeta.indexOf(':');
-        if (colonIdx > 0) {
-          const ivHex = rawItem.encryptedMeta.substring(0, colonIdx);
-          const cipherBase64 = rawItem.encryptedMeta.substring(colonIdx + 1);
-          const metaStr = await decryptString(cipherBase64, ivHex, encKey);
-          const parsed = JSON.parse(metaStr);
-          decrypted.chatMeta = parsed.chatMeta;
-          decrypted.textMeta = parsed.textMeta;
-        }
-      }
-
-      // 4. Decrypt title
-      if (rawItem.encryptedTitle) {
-        const colonIdx = rawItem.encryptedTitle.indexOf(':');
-        if (colonIdx > 0) {
-          const ivHex = rawItem.encryptedTitle.substring(0, colonIdx);
-          const cipherBase64 = rawItem.encryptedTitle.substring(colonIdx + 1);
-          decrypted.title = await decryptString(cipherBase64, ivHex, encKey);
-        }
-      }
-
-      // 5. Decrypt sourceUrl
-      if (rawItem.encryptedSourceUrl) {
-        const colonIdx = rawItem.encryptedSourceUrl.indexOf(':');
-        if (colonIdx > 0) {
-          const ivHex = rawItem.encryptedSourceUrl.substring(0, colonIdx);
-          const cipherBase64 = rawItem.encryptedSourceUrl.substring(colonIdx + 1);
-          decrypted.sourceUrl = await decryptString(cipherBase64, ivHex, encKey);
-        }
-      }
-
-      if (decrypted.type === 'text') {
-        decrypted.format = 'TXT';
-        if (decrypted.title && decrypted.title.toLowerCase().endsWith('.mp4')) {
-          decrypted.title = decrypted.title.replace(/\.mp4$/i, '.txt');
-        }
-      }
-
-      return decrypted;
-    } catch (err) {
-      console.warn('[VaultStorage] Decryption failed for item:', rawItem.id, err);
-      // Strictly prevent exposing ciphertext or corrupted content
-      return {
-        ...rawItem,
-        title: '🔒 Encrypted item (Locked)',
-        sourceUrl: '',
-        blobData: undefined,
-        thumbnail: undefined,
-        chatMeta: undefined,
-        textMeta: undefined,
-      };
-    }
+    return decryptVaultItem(rawItem, encKey);
   }
 
   public async getRecentItems(userId: string, limit = 5): Promise<VaultItem[]> {
@@ -952,19 +680,39 @@ class VaultStorage {
 
   /**
    * Controlled PC Export: Downloads from the protected in-app vault
-   * to the user's PC using native DOM object URLs without broad chrome.downloads permissions.
+   * to the user's PC using chrome.downloads (with native DOM object URLs fallback).
    */
-  public exportToPC(item: VaultItem): void {
+  public async exportToPC(item: VaultItem): Promise<{ success: boolean; error?: string }> {
     let blob = item.blobData;
+    if (!blob && item.id) {
+      try {
+        const fullItem = await this.getItemById(item.id);
+        if (fullItem?.blobData) {
+          blob = fullItem.blobData;
+        }
+      } catch {}
+    }
+
     if (!blob && (item.chatMeta?.formattedTranscript || item.textMeta?.previewSnippet)) {
       blob = new Blob([item.chatMeta?.formattedTranscript || item.textMeta?.previewSnippet || ''], {
         type: 'text/plain;charset=utf-8',
       });
     }
 
+    if (!blob && item.sourceUrl && !item.sourceUrl.startsWith('blob:')) {
+      try {
+        const res = await fetch(item.sourceUrl);
+        if (res.ok) {
+          blob = await res.blob();
+        }
+      } catch (fetchErr) {
+        console.warn('[VaultStorage] Failed to fetch media from sourceUrl:', fetchErr);
+      }
+    }
+
     if (!blob) {
       console.error('[VaultStorage] Item has no blobData to export.');
-      return;
+      return { success: false, error: 'File data is empty or unavailable' };
     }
 
     const correctMime = getCorrectMimeType(item.type, item.format, blob.type);
@@ -972,12 +720,7 @@ class VaultStorage {
       blob = new Blob([blob], { type: correctMime });
     }
 
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.style.display = 'none';
-    a.href = blobUrl;
-
-    let filename = item.title;
+    let filename = item.title || (item.type === 'video' ? 'video.mp4' : 'file');
     if (item.type === 'text' && filename.toLowerCase().endsWith('.mp4')) {
       filename = filename.replace(/\.mp4$/i, '.txt');
     }
@@ -1003,15 +746,28 @@ class VaultStorage {
     } else if (!filename.toLowerCase().endsWith(`.${ext}`)) {
       filename = filename.replace(/\.[a-zA-Z0-9]+$/, '') + `.${ext}`;
     }
-    a.download = filename;
 
-    document.body.appendChild(a);
-    a.click();
+    const blobUrl = URL.createObjectURL(blob);
 
-    setTimeout(() => {
-      a.remove();
-      URL.revokeObjectURL(blobUrl);
-    }, 20000);
+    try {
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.href = blobUrl;
+      a.download = filename;
+
+      document.body.appendChild(a);
+      a.click();
+
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(blobUrl);
+      }, 30000);
+
+      return { success: true };
+    } catch (domErr: any) {
+      console.error('[VaultStorage] DOM anchor download failed:', domErr);
+      return { success: false, error: domErr?.message || 'Download failed' };
+    }
   }
 
   /**

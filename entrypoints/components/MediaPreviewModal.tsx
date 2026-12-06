@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { VaultItem } from '@/types/vault';
 import { vaultStorage, getCorrectMimeType } from '@/services/vaultStorage';
-import { formatBytes } from '@/utils/downloader';
+import { formatBytes, formatVaultItemDisplayTitle } from '@/utils/downloader';
 import {
   X,
   Download,
@@ -30,6 +30,8 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
   const [sendingChat, setSendingChat] = useState(false);
   const [chatFeedback, setChatFeedback] = useState<string | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     setVideoError(null);
@@ -80,8 +82,24 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
     }
   };
 
-  const handleDownload = () => {
-    vaultStorage.exportToPC(item);
+  const handleDownload = async () => {
+    if (!item || downloading) return;
+    setDownloading(true);
+    setDownloadFeedback(null);
+    try {
+      const res = await vaultStorage.exportToPC(item);
+      if (res && !res.success) {
+        setDownloadFeedback(res.error || 'Failed to save');
+      } else {
+        setDownloadFeedback('Saved to PC!');
+      }
+      setTimeout(() => setDownloadFeedback(null), 3000);
+    } catch (err: any) {
+      setDownloadFeedback(err?.message || 'Error saving');
+      setTimeout(() => setDownloadFeedback(null), 3000);
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const handleSendToChat = async () => {
@@ -124,10 +142,8 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
               )}
             </span>
             <div className="v-modal-text">
-              <h3 className="v-modal-title" title={item.title}>
-                {item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
-                  ? item.title.replace(/\.mp4$/i, '.txt')
-                  : item.title}
+              <h3 className="v-modal-title" title={formatVaultItemDisplayTitle(item)}>
+                {formatVaultItemDisplayTitle(item)}
               </h3>
               <div className="v-modal-subtitle">
                 <span className="v-badge">{item.type === 'text' ? 'TXT' : item.format || 'MP4'}</span>
@@ -339,10 +355,25 @@ export const MediaPreviewModal: React.FC<MediaPreviewModalProps> = ({ item, onCl
               type="button"
               className="v-action-btn primary"
               onClick={handleDownload}
+              disabled={downloading}
               title="Export and save to computer"
             >
-              <Download size={14} />
-              <span>Download to PC</span>
+              {downloading ? (
+                <>
+                  <Loader2 size={14} className="sp-icon-spin" />
+                  <span>Saving...</span>
+                </>
+              ) : downloadFeedback ? (
+                <>
+                  <Check size={14} color="#10b981" />
+                  <span>{downloadFeedback}</span>
+                </>
+              ) : (
+                <>
+                  <Download size={14} />
+                  <span>Download to PC</span>
+                </>
+              )}
             </button>
           </div>
         </div>

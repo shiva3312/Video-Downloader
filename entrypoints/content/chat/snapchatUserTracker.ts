@@ -120,6 +120,22 @@ export function extractTargetUserName(): string | null {
       const cleaned = cleanTargetUserName(headerTitle.innerText);
       if (cleaned) return cleaned;
     }
+
+    // Tertiary: Telegram Web K and Telegram Web A/Z chat title detection
+    if (typeof window !== 'undefined' && window.location?.hostname?.includes('telegram.org')) {
+      const tgHeader = document.querySelector<HTMLElement>(
+        '.chat-info .person .title, .chat-info .title, .chat-info .user-title, .chat-info .peer-title, .top .chat-info h3, .ChatInfo .title, .ChatInfo h3, .middle-column-header .chat-info h3, .middle-column-header .user-title'
+      );
+      if (tgHeader && tgHeader.innerText) {
+        const cleaned = cleanTargetUserName(tgHeader.innerText);
+        if (cleaned) return cleaned;
+      }
+      if (document.title && !document.title.toLowerCase().startsWith('telegram')) {
+        const titleClean = document.title.replace(/\s*[-–|]\s*Telegram.*$/i, '').trim();
+        const cleaned = cleanTargetUserName(titleClean);
+        if (cleaned) return cleaned;
+      }
+    }
   } catch {}
 
   return null;

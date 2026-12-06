@@ -203,6 +203,9 @@ class LicenseService {
    * Free tier: Standard downloads only (PC disk), Vault is restricted to Pro.
    */
   public async canSaveVaultItem(userId: string): Promise<{ allowed: boolean; reason?: string }> {
+    const isGlobalPro = await this.isPro();
+    if (isGlobalPro) return { allowed: true };
+
     const user = await vaultStorage.getUserRecord(userId);
     const isPro = !!user?.isPro && (!user.licenseExpiresAt || Date.now() <= user.licenseExpiresAt);
     if (isPro) return { allowed: true };

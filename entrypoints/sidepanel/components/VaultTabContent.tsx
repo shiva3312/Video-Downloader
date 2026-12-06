@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { VaultItem, VaultMediaType } from '@/types/vault';
 import { vaultStorage } from '@/services/vaultStorage';
-import { formatBytes } from '@/utils/downloader';
+import { formatBytes, formatVaultItemDisplayTitle } from '@/utils/downloader';
 import {
   Film,
   Image as ImageIcon,
@@ -418,12 +418,10 @@ export const VaultTabContent: React.FC<VaultTabContentProps> = ({
 
             {/* Details Column */}
             <div className="sp-card-main">
-              {/* Title: <username>-<date>.<extension> */}
+              {/* Title: <username>-<date>.<extension> (or <prefix>-<date>.<extension>) */}
               <div className="sp-card-title-row">
-                <span className="sp-card-title" title={item.title}>
-                  {item.type === 'text' && item.title?.toLowerCase().endsWith('.mp4')
-                    ? item.title.replace(/\.mp4$/i, '.txt')
-                    : item.title}
+                <span className="sp-card-title" title={formatVaultItemDisplayTitle(item)}>
+                  {formatVaultItemDisplayTitle(item)}
                 </span>
               </div>
 
